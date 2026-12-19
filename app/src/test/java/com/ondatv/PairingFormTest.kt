@@ -102,6 +102,55 @@ class PairingFormTest {
     }
 
     @Test
+    fun `metadata keys are trimmed and do not affect kind selection`() {
+        val xtream = submissionFrom(
+            mapOf(
+                "serverUrl" to "http://h:8080",
+                "username" to "u",
+                "password" to "p",
+                "tmdbKey" to "  tmdb-secret  ",
+                "tvdbKey" to "\ttvdb-secret\n",
+            )
+        )
+        assertEquals(PlaylistKind.XTREAM, xtream.kind)
+        assertEquals("tmdb-secret", xtream.tmdbKey)
+        assertEquals("tvdb-secret", xtream.tvdbKey)
+
+        val m3u = submissionFrom(
+            mapOf(
+                "m3uUrl" to "http://h/get.php",
+                "tmdbKey" to " k1 ",
+                "tvdbKey" to " k2 ",
+            )
+        )
+        assertEquals(PlaylistKind.M3U, m3u.kind)
+        assertEquals("k1", m3u.tmdbKey)
+        assertEquals("k2", m3u.tvdbKey)
+
+        val empty = submissionFrom(emptyMap())
+        assertEquals("", empty.tmdbKey)
+        assertEquals("", empty.tvdbKey)
+    }
+
+    @Test
+    fun `form includes metadata key inputs and escapes them on re-render`() {
+        val blankHtml = pairingFormHtml()
+        assertTrue(blankHtml.contains("""name="tmdbKey""""))
+        assertTrue(blankHtml.contains("""name="tvdbKey""""))
+
+        val errorHtml = pairingFormHtml(
+            values = mapOf(
+                "tmdbKey" to "\"><script>alert(1)</script>",
+                "tvdbKey" to "k&v'\"<2>",
+            ),
+            error = "Wrong code",
+        )
+        assertFalse(errorHtml.contains("<script>"))
+        assertTrue(errorHtml.contains("""value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""""))
+        assertTrue(errorHtml.contains("""value="k&amp;v&#39;&quot;&lt;2&gt;""""))
+    }
+
+    @Test
     fun `submitted values are escaped when the form is shown again`() {
         assertEquals("&lt;a b=&quot;&#39;&amp;&quot;&gt;", escapeHtml("<a b=\"'&\">"))
         val html = pairingFormHtml(mapOf("name" to "\"><script>", "backups" to "</textarea><script>"))
@@ -110,8 +159,18 @@ class PairingFormTest {
 
     @Test
     fun `a submission does not print its credentials`() {
-        val s = submissionFrom(mapOf("serverUrl" to "h", "username" to "user1", "password" to "secret"))
+        val s = submissionFrom(
+            mapOf(
+                "serverUrl" to "h",
+                "username" to "user1",
+                "password" to "secret",
+                "tmdbKey" to "tmdb-secret-key",
+                "tvdbKey" to "tvdb-secret-key",
+            )
+        )
         assertFalse(s.toString().contains("secret"))
         assertFalse(s.toString().contains("user1"))
+        assertFalse(s.toString().contains("tmdb-secret-key"))
+        assertFalse(s.toString().contains("tvdb-secret-key"))
     }
 }

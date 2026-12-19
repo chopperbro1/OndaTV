@@ -122,7 +122,14 @@ fun OndaNavHost(container: AppContainer) {
 
         composable(Routes.ONBOARDING) {
             val viewModel: OnboardingViewModel = viewModel(
-                factory = factory { OnboardingViewModel(container.playlists, container.sync) }
+                factory = factory {
+                    OnboardingViewModel(
+                        container.playlists,
+                        container.sync,
+                        container.settings,
+                        container.metadata,
+                    )
+                }
             )
             OnboardingScreen(
                 viewModel = viewModel,

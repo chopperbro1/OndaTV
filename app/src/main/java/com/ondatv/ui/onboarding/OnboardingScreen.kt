@@ -192,6 +192,37 @@ fun OnboardingScreen(
                     onValueChange = viewModel::setName,
                     placeholder = "Optional",
                     enabled = !state.isSubmitting,
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Descriptions and artwork (optional)",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = "Most IPTV providers send little more than a title. With an API " +
+                            "key, films are described by The Movie Database and series by " +
+                            "TheTVDB. Both are free for personal use, and the app works " +
+                            "without them.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OndaOnSurfaceMuted,
+                        modifier = Modifier.width(760.dp),
+                    )
+                }
+                TvTextField(
+                    label = "TMDB API key (films)",
+                    value = state.tmdbKey,
+                    onValueChange = viewModel::setTmdbKey,
+                    placeholder = "themoviedb.org · Settings · API · API Key (v3 auth)",
+                    enabled = !state.isSubmitting,
+                )
+                TvTextField(
+                    label = "TheTVDB API key (series)",
+                    value = state.tvdbKey,
+                    onValueChange = viewModel::setTvdbKey,
+                    placeholder = "thetvdb.com · Dashboard · API Keys",
+                    enabled = !state.isSubmitting,
                     imeAction = ImeAction.Done,
                 )
             }

@@ -22,6 +22,8 @@ class PairingSubmission(
     val epgUrl: String,
     /** Comma-separated, the format of the on-screen field. */
     val backupUrls: String,
+    val tmdbKey: String,
+    val tvdbKey: String,
 )
 
 /** Form field names, shared by the page and the parser. */
@@ -95,6 +97,8 @@ internal fun submissionFrom(fields: Map<String, String>): PairingSubmission {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(", "),
+        tmdbKey = field(ConfigFields.TMDB_KEY),
+        tvdbKey = field(ConfigFields.TVDB_KEY),
     )
 }
 
@@ -161,6 +165,10 @@ internal fun pairingFormHtml(
         <textarea id="${PairingFields.BACKUPS}" name="${PairingFields.BACKUPS}" rows="3"
           autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">$backups</textarea>
         ${input(PairingFields.EPG_URL, "XMLTV guide URL", """type="text" inputmode="url"""")}
+        <h2>Descriptions and artwork (optional)</h2>
+        <p class="hint">Both services issue keys free for personal use, and the app works without them.</p>
+        ${input(ConfigFields.TMDB_KEY, "TMDB API key (films)", """type="password"""")}
+        ${input(ConfigFields.TVDB_KEY, "TheTVDB API key (series)", """type="password"""")}
         <button type="submit">Send to TV</button>
         </form>
         """

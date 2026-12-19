@@ -7,8 +7,10 @@ import com.ondatv.data.model.PlaylistKind
 import com.ondatv.data.remote.pairing.PairingInfo
 import com.ondatv.data.remote.pairing.PairingServer
 import com.ondatv.data.remote.pairing.PairingSubmission
+import com.ondatv.data.repo.MetadataRepository
 import com.ondatv.data.repo.PlaylistRepository
 import com.ondatv.data.repo.SyncManager
+import com.ondatv.data.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,8 @@ data class OnboardingUiState(
     val epgUrl: String = "",
     /** Comma-separated while typing; split and checked on submit. */
     val backupUrls: String = "",
+    val tmdbKey: String = "",
+    val tvdbKey: String = "",
     val isSubmitting: Boolean = false,
     val error: String? = null,
     /** Set once the playlist is stored and its first sync has finished. */
@@ -41,6 +45,8 @@ data class OnboardingUiState(
 class OnboardingViewModel(
     private val playlists: PlaylistRepository,
     private val sync: SyncManager,
+    private val settings: SettingsStore,
+    private val metadata: MetadataRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(OnboardingUiState())
@@ -72,7 +78,9 @@ class OnboardingViewModel(
     /**
      * Replaces the whole form, blanks included, so that a leftover value such
      * as another provider's backup server is not combined with the new login.
-     * Never submits: the user checks the details and presses Connect.
+     * The metadata API keys are the exception: a blank key from the phone does
+     * not wipe one already typed on the TV. Never submits: the user checks the
+     * details and presses Connect.
      */
     private fun fillFromPhone(submission: PairingSubmission) = _state.update {
         it.copy(
@@ -84,6 +92,8 @@ class OnboardingViewModel(
             m3uUrl = submission.m3uUrl,
             epgUrl = submission.epgUrl,
             backupUrls = submission.backupUrls,
+            tmdbKey = submission.tmdbKey.ifBlank { it.tmdbKey },
+            tvdbKey = submission.tvdbKey.ifBlank { it.tvdbKey },
             error = null,
             receivedFromPhone = true,
         )
@@ -97,6 +107,8 @@ class OnboardingViewModel(
     fun setM3uUrl(value: String) = _state.update { it.copy(m3uUrl = value, error = null) }
     fun setEpgUrl(value: String) = _state.update { it.copy(epgUrl = value, error = null) }
     fun setBackupUrls(value: String) = _state.update { it.copy(backupUrls = value, error = null) }
+    fun setTmdbKey(value: String) = _state.update { it.copy(tmdbKey = value, error = null) }
+    fun setTvdbKey(value: String) = _state.update { it.copy(tvdbKey = value, error = null) }
 
     /**
      * Validates, stores, and runs the first sync.
@@ -145,6 +157,7 @@ class OnboardingViewModel(
 
             try {
                 val stored = playlists.create(draft)
+                storeKeys(tmdb = current.tmdbKey, tvdb = current.tvdbKey)
                 _state.update { it.copy(syncStep = "Loading catalogue") }
                 sync.sync(stored)
                 _state.update {
@@ -161,6 +174,26 @@ class OnboardingViewModel(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Saves any non-blank metadata key that changed, dropping cached results
+     * from that service. Blank fields leave any stored key alone, as
+     * onboarding has no clear control.
+     */
+    private suspend fun storeKeys(tmdb: String, tvdb: String) {
+        val nextTmdb = tmdb.trim()
+        val nextTvdb = tvdb.trim()
+        if (nextTmdb.isEmpty() && nextTvdb.isEmpty()) return
+        val previous = settings.current()
+        if (nextTmdb.isNotEmpty() && previous.tmdb != nextTmdb) {
+            settings.setTmdbKey(nextTmdb)
+            metadata.clearSource(MetadataRepository.SOURCE_TMDB)
+        }
+        if (nextTvdb.isNotEmpty() && previous.tvdb != nextTvdb) {
+            settings.setTvdbKey(nextTvdb)
+            metadata.clearSource(MetadataRepository.SOURCE_TVDB)
         }
     }
 
