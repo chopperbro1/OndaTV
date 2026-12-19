@@ -30,8 +30,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          APK=$(ls OndaTV-*.apk | head -1)
-          VER=${APK#OndaTV-}; VER=${VER%.apk}
+          APK="OndaTV-${TAG#v}.apk"
+          VER="${TAG#v}"
+          test -f "$APK" || { echo "Missing $APK on release-assets for tag $TAG"; exit 1; }
           echo "Publishing $APK for tag $TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
