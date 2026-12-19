@@ -146,3 +146,7 @@ own, and you're responsible for having the right to use it.
 - **chopperbro1** — creator and maintainer
 - **Hermes Agent** ([Nous Research](https://nousresearch.com)) — app
   development, packaging and release automation
+- **GLM-5.3 Flash** ([Z.ai](https://z.ai)) — the model that drove the Hermes
+  Agent work on this repository
+- **Claude Code** ([Anthropic](https://www.anthropic.com)) — feature
+  development, including the dialogue boost
