@@ -18,7 +18,9 @@ service, OndaTV plays it.
 - **Pick up where you left off** — playback resumes, and Continue Watching
   keeps track
 - **Dialogue boost** (Settings → Audio) makes voices easier to follow over
-  music and sound effects
+  music and sound effects. While it's on, the TV decodes the audio itself
+  instead of passing surround audio through to a soundbar or receiver;
+  passthrough works again when it's off
 - **Search** across everything in one place
 - Works with the two things most IPTV providers give you: an **Xtream Codes
   login** (server URL, username, password) or an **M3U/M3U8 playlist link**.
