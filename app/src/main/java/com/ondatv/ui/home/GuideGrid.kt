@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -51,7 +52,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -92,6 +95,16 @@ private val GuideChannelColumn = 240.dp
 
 private val GuideRowHeight = 48.dp
 private val GuideCellMinWidth = 28.dp
+private val GuideDetailsShape = RoundedCornerShape(OndaRadius.md)
+private val GuideCellShape = RoundedCornerShape(OndaRadius.sm)
+private val GuideLogoShape = RoundedCornerShape(OndaRadius.xs)
+private val GuideChannelBg = OndaSurface.copy(alpha = 0.72f)
+private val GuideEmptyBg = OndaSurface.copy(alpha = 0.65f)
+private val GuideDetailsBg = OndaSurface.copy(alpha = 0.86f)
+private val GuideLiveTint = OndaLive.copy(alpha = 0.08f)
+private val GuideLiveRestingBorder = OndaLive.copy(alpha = 0.36f)
+private val GuideLiveTrackFocused = OndaInk.copy(alpha = 0.14f)
+private val GuideLiveTrackResting = Color.Black.copy(alpha = 0.35f)
 
 /**
  * Formats programme times, here and on the channel detail screen. Each caller
@@ -134,7 +147,9 @@ fun GuideGrid(
     onRowFocused: (String) -> Unit,
     onRestored: (Boolean) -> Unit,
 ) {
-    val channels = state.items.mapNotNull { (it as? BrowseItem.Channel)?.stream }
+    val channels = remember(state.items) {
+        state.items.mapNotNull { (it as? BrowseItem.Channel)?.stream }
+    }
     val windowStart = state.guideWindowStart
     val now = remember { System.currentTimeMillis() }
     val clockFormat = remember(state.guideClock24Hour) { guideTimeFormat(state.guideClock24Hour) }
@@ -321,7 +336,6 @@ private fun GuideDetailsStrip(
     clockFormat: SimpleDateFormat,
 ) {
     val focused by focusedProgramme
-    val shape = RoundedCornerShape(OndaRadius.md)
     val isLive = focused?.second?.isLiveAt(now) == true
     val accentBarColor = when {
         focused == null -> OndaHairlineStrong
@@ -332,9 +346,9 @@ private fun GuideDetailsStrip(
         Modifier
             .fillMaxWidth()
             .height(54.dp)
-            .clip(shape)
-            .background(OndaSurface.copy(alpha = 0.86f))
-            .hairlineBorder(OndaHairline, shape)
+            .clip(GuideDetailsShape)
+            .background(GuideDetailsBg)
+            .hairlineBorder(OndaHairline, GuideDetailsShape)
             .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -442,7 +456,6 @@ private fun GuideRow(
     onPlay: () -> Unit,
     onShift: (Long, Long) -> Unit,
 ) {
-    val channelTileShape = RoundedCornerShape(OndaRadius.sm)
     Row(Modifier.fillMaxWidth().height(GuideRowHeight)) {
         // Channel label: visual only. Focus lives on the programmes, so a
         // Down press changes channel and Left/Right change time — the two
@@ -452,18 +465,17 @@ private fun GuideRow(
                 .width(GuideChannelColumn)
                 .fillMaxHeight()
                 .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
-                .clip(channelTileShape)
-                .background(OndaSurface.copy(alpha = 0.72f))
-                .hairlineBorder(OndaHairline, channelTileShape)
+                .clip(GuideCellShape)
+                .background(GuideChannelBg)
+                .hairlineBorder(OndaHairline, GuideCellShape)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val logoShape = RoundedCornerShape(OndaRadius.xs)
             Box(
                 Modifier
                     .width(50.dp)
                     .height(30.dp)
-                    .clip(logoShape)
+                    .clip(GuideLogoShape)
                     .background(OndaSurfaceElevated)
                     .padding(3.dp),
                 contentAlignment = Alignment.Center,
@@ -473,6 +485,14 @@ private fun GuideRow(
                     contentDescription = stream.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
+                    fallback = {
+                        Text(
+                            text = stream.name.take(2).uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OndaOnSurfaceMuted,
+                            maxLines = 1,
+                        )
+                    },
                 )
             }
             Column(Modifier.padding(start = 10.dp)) {
@@ -576,8 +596,11 @@ private fun GuideProgrammeCell(
     // another programme could not carry the old one's border over to it.
     var focused by remember(cell.listing.startMillis) { mutableStateOf(false) }
     val isLive = listing.isLiveAt(now)
-    val shape = RoundedCornerShape(OndaRadius.sm)
-    val cellBg by animateColorAsState(
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val timeRange = remember(listing.startMillis, listing.endMillis, clockFormat) {
+        "${clockFormat.format(listing.startMillis)}–${clockFormat.format(listing.endMillis)}"
+    }
+    val cellBgState = animateColorAsState(
         targetValue = when {
             focused -> Color.White
             isLive -> OndaSurfaceVariant
@@ -600,26 +623,29 @@ private fun GuideProgrammeCell(
         animationSpec = tween(OndaFocus.durationMillis),
         label = "guideCellTime",
     )
-    val restingBorder = if (isLive) OndaLive.copy(alpha = 0.36f) else OndaHairline
+    val restingBorder = if (isLive) GuideLiveRestingBorder else OndaHairline
 
     Box(
         modifier
             .fillMaxHeight()
             .padding(horizontal = 2.dp, vertical = 2.dp)
-            .clip(shape)
-            .background(cellBg)
-            .then(
-                if (isLive && !focused) Modifier.background(OndaLive.copy(alpha = 0.08f)) else Modifier
-            )
-            .focusRing(focused = focused, shape = shape, restingColor = restingBorder)
+            .clip(GuideCellShape)
+            .drawBehind {
+                drawRect(cellBgState.value)
+                if (isLive && !focused) {
+                    drawRect(GuideLiveTint)
+                }
+            }
+            .focusRing(focused = focused, shape = GuideCellShape, restingColor = restingBorder)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val delta = when (event.key) {
-                    Key.DirectionRight -> if (isLast) GuideMath.SHIFT_MILLIS else null
-                    Key.DirectionLeft -> if (isFirst) -GuideMath.SHIFT_MILLIS else null
-                    else -> null
-                } ?: return@onPreviewKeyEvent false
+                val delta = guideEdgeShiftDelta(
+                    key = event.key,
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    isRtl = isRtl,
+                ) ?: return@onPreviewKeyEvent false
                 // Consumed only for a page turn that will happen; otherwise
                 // the press is left to focus search. Asked of the clock, not
                 // of [now]: that is fixed when the guide opens, and the
@@ -646,7 +672,7 @@ private fun GuideProgrammeCell(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${clockFormat.format(listing.startMillis)}–${clockFormat.format(listing.endMillis)}",
+                text = timeRange,
                 style = MaterialTheme.typography.bodySmall,
                 color = timeColor,
                 maxLines = 1,
@@ -658,7 +684,7 @@ private fun GuideProgrammeCell(
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(if (focused) OndaInk.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.35f))
+                    .background(if (focused) GuideLiveTrackFocused else GuideLiveTrackResting)
             ) {
                 Box(
                     Modifier
@@ -671,6 +697,25 @@ private fun GuideProgrammeCell(
     }
 }
 
+/**
+ * Resolves edge-paging shift direction for a programme cell, flipping
+ * horizontal keys under RTL layout direction.
+ */
+internal fun guideEdgeShiftDelta(
+    key: Key,
+    isFirst: Boolean,
+    isLast: Boolean,
+    isRtl: Boolean,
+): Long? {
+    val forwardKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
+    val backwardKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
+    return when (key) {
+        forwardKey -> if (isLast) GuideMath.SHIFT_MILLIS else null
+        backwardKey -> if (isFirst) -GuideMath.SHIFT_MILLIS else null
+        else -> null
+    }
+}
+
 @Composable
 private fun GuideEmptyCell(
     modifier: Modifier = Modifier,
@@ -680,9 +725,8 @@ private fun GuideEmptyCell(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(OndaRadius.sm)
-    val cellBg by animateColorAsState(
-        targetValue = if (focused) Color.White else OndaSurface.copy(alpha = 0.65f),
+    val cellBgState = animateColorAsState(
+        targetValue = if (focused) Color.White else GuideEmptyBg,
         animationSpec = tween(OndaFocus.durationMillis),
         label = "guideEmptyBg",
     )
@@ -694,9 +738,9 @@ private fun GuideEmptyCell(
     Box(
         modifier
             .padding(horizontal = 2.dp, vertical = 2.dp)
-            .clip(shape)
-            .background(cellBg)
-            .focusRing(focused = focused, shape = shape, restingColor = OndaHairline)
+            .clip(GuideCellShape)
+            .drawBehind { drawRect(cellBgState.value) }
+            .focusRing(focused = focused, shape = GuideCellShape, restingColor = OndaHairline)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
             .focusableCard(onFocusChanged = { focused = it; if (it) onFocused() }, onClick = onClick),
         contentAlignment = Alignment.CenterStart,

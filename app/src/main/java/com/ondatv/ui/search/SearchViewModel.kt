@@ -70,12 +70,22 @@ class SearchViewModel(
     }
 
     fun setQuery(value: String) {
-        _state.update { it.copy(query = value) }
+        val searching = value.trim().length >= 2
+        _state.update {
+            it.copy(
+                query = value,
+                isSearching = searching,
+                results = if (searching) it.results else SearchResults(),
+            )
+        }
         queries.value = value
     }
 
     private suspend fun runSearch(query: String) {
-        val id = playlistId ?: return
+        val id = playlistId ?: run {
+            _state.update { it.copy(isSearching = false) }
+            return
+        }
         if (query.trim().length < 2) {
             _state.update { it.copy(results = SearchResults(), isSearching = false) }
             return

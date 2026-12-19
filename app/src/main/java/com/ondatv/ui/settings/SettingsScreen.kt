@@ -68,6 +68,7 @@ import com.ondatv.ui.common.TvTextField
 import com.ondatv.ui.common.ambientBackground
 import com.ondatv.ui.common.hairlineBorder
 import com.ondatv.ui.onboarding.PhoneEntrySection
+import com.ondatv.ui.onboarding.ServerLifecycle
 import com.ondatv.ui.theme.OndaAccent
 import com.ondatv.ui.theme.OndaAccentBorder
 import com.ondatv.ui.theme.OndaAccentSoft
@@ -82,7 +83,6 @@ import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.Overscan
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,9 +90,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class SettingsUiState(
     val playlist: Playlist? = null,
+    val isLoadingPlaylist: Boolean = true,
     /** Every playlist, in id order; [playlist] is the one that is open. */
     val playlists: List<Playlist> = emptyList(),
     val counts: CatalogCounts? = null,
@@ -166,7 +169,9 @@ class SettingsViewModel(
 
     fun bind(playlistId: Long) {
         viewModelScope.launch {
-            _state.update { it.copy(playlist = catalog.playlist(playlistId)) }
+            _state.update {
+                it.copy(playlist = catalog.playlist(playlistId), isLoadingPlaylist = false)
+            }
             refreshCounts()
             // Language counts need the playlist, and are what the language
             // section is built from.
@@ -188,52 +193,27 @@ class SettingsViewModel(
         _state.update { it.copy(counts = catalog.counts(id)) }
     }
 
-    private val phoneConfigLock = Any()
-    private var phoneConfigDesired = false
-    private var phoneConfigClosed = false
+    private val phoneConfigLifecycle = ServerLifecycle(
+        scope = viewModelScope,
+        onStart = phoneConfig::start,
+        onStop = phoneConfig::stop,
+        isRunning = { phoneConfig.info.value != null },
+    )
 
     /**
      * Starts the phone page while Settings is in the foreground. Safe to call
      * repeatedly and off the main thread.
      */
-    fun startPhoneConfig() {
-        synchronized(phoneConfigLock) {
-            if (phoneConfigClosed) return
-            phoneConfigDesired = true
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val shouldStart = synchronized(phoneConfigLock) {
-                phoneConfigDesired && !phoneConfigClosed
-            }
-            if (!shouldStart) return@launch
-            phoneConfig.start()
-            val shouldStop = synchronized(phoneConfigLock) {
-                !phoneConfigDesired || phoneConfigClosed
-            }
-            if (shouldStop) phoneConfig.stop()
-        }
-    }
+    fun startPhoneConfig() = phoneConfigLifecycle.start()
 
     /**
      * Stops the phone page when Settings leaves the foreground, ending active
      * sessions and invalidating the pairing code. Safe to call repeatedly.
      */
-    fun stopPhoneConfig() {
-        synchronized(phoneConfigLock) { phoneConfigDesired = false }
-        viewModelScope.launch(Dispatchers.IO) {
-            val shouldStop = synchronized(phoneConfigLock) {
-                !phoneConfigDesired || phoneConfigClosed
-            }
-            if (shouldStop) phoneConfig.stop()
-        }
-    }
+    fun stopPhoneConfig() = phoneConfigLifecycle.stop()
 
     override fun onCleared() {
-        synchronized(phoneConfigLock) {
-            phoneConfigDesired = false
-            phoneConfigClosed = true
-        }
-        phoneConfig.stop()
+        phoneConfigLifecycle.close()
     }
 
     fun resync() {
@@ -441,12 +421,14 @@ fun SettingsScreen(
 
         val playlist = state.playlist
         if (playlist == null) {
-            OndaSurfaceCard(Modifier.fillMaxWidth()) {
-                Text(
-                    "No playlist configured.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = OndaOnSurfaceMuted,
-                )
+            if (!state.isLoadingPlaylist) {
+                OndaSurfaceCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        "No playlist configured.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = OndaOnSurfaceMuted,
+                    )
+                }
             }
             // The keys are not playlist-scoped, so they stay reachable even
             // with nothing configured.
@@ -673,7 +655,26 @@ private fun kindLabel(playlist: Playlist): String =
     if (playlist.isXtream) "Xtream Codes" else "M3U"
 
 private fun redactedSource(playlist: Playlist): String =
-    redactCredentials(if (playlist.isXtream) playlist.normalizedServerUrl else playlist.m3uUrl)
+    if (playlist.isXtream) {
+        redactCredentials(playlist.normalizedServerUrl)
+    } else {
+        summarizeM3uSource(playlist.m3uUrl)
+    }
+
+/**
+ * Summarizes an M3U playlist URL to `scheme://host[:port]` so secret path
+ * tokens and query credentials are never echoed on the TV screen.
+ */
+internal fun summarizeM3uSource(url: String): String {
+    val parsed = url.trim().toHttpUrlOrNull() ?: return redactCredentials(url)
+    val host = if (':' in parsed.host) "[${parsed.host}]" else parsed.host
+    val defaultPort = HttpUrl.defaultPort(parsed.scheme)
+    return if (parsed.port == defaultPort) {
+        "${parsed.scheme}://$host"
+    } else {
+        "${parsed.scheme}://$host:${parsed.port}"
+    }
+}
 
 /**
  * The catalogue language filter.

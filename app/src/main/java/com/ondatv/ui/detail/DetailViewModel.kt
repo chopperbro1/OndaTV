@@ -77,6 +77,9 @@ class DetailViewModel(
     private val _state = MutableStateFlow(DetailUiState())
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
 
+    /** The target currently populated in [_state], to avoid full reloads on return from player. */
+    private var loadedTarget: DetailTarget? = null
+
     init {
         viewModelScope.launch {
             settings.guideClock24Hour.collectLatest { use24Hour ->
@@ -86,6 +89,13 @@ class DetailViewModel(
     }
 
     fun load(target: DetailTarget) {
+        if (loadedTarget == target && !_state.value.isLoading && _state.value.error == null) {
+            viewModelScope.launch {
+                runCatching { refreshProgressAndFavorite(target) }
+            }
+            return
+        }
+        loadedTarget = null
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, error = null) }
             try {
@@ -107,6 +117,40 @@ class DetailViewModel(
         }
     }
 
+    private suspend fun refreshProgressAndFavorite(target: DetailTarget) {
+        val current = _state.value
+        when (target) {
+            is DetailTarget.Channel -> {
+                val channel = current.channel ?: return
+                val favorite = catalog.isFavorite(PlaybackKeys.of(channel))
+                _state.update { it.copy(isFavorite = favorite) }
+            }
+            is DetailTarget.MovieTarget -> {
+                val movie = current.movie ?: return
+                val key = PlaybackKeys.of(movie)
+                val resume = catalog.progressFor(key)?.positionMs ?: 0L
+                val favorite = catalog.isFavorite(key)
+                _state.update { it.copy(resumeMs = resume, isFavorite = favorite) }
+            }
+            is DetailTarget.SeriesTarget -> {
+                val playlist = current.playlist ?: return
+                val series = current.series ?: return
+                val favorite = catalog.isFavorite(PlaybackKeys.series(playlist.id, series.seriesId))
+                val episodes = current.episodes
+                val progress = if (episodes.isNotEmpty()) {
+                    val saved = catalog.progressFor(episodes.map { PlaybackKeys.of(it) })
+                    episodes.associate { episode ->
+                        val key = PlaybackKeys.of(episode)
+                        key to (saved[key]?.positionMs ?: 0L)
+                    }
+                } else {
+                    current.episodeProgressMs
+                }
+                _state.update { it.copy(isFavorite = favorite, episodeProgressMs = progress) }
+            }
+        }
+    }
+
     private suspend fun loadChannel(target: DetailTarget.Channel) {
         val playlist = catalog.playlist(target.playlistId) ?: return
         val channel = catalog.liveStream(target.playlistId, target.streamId)
@@ -116,6 +160,7 @@ class DetailViewModel(
         }
         val guide = catalog.nowAndNext(playlist, channel, limit = 6)
         val favorite = catalog.isFavorite(PlaybackKeys.of(channel))
+        loadedTarget = target
         _state.update {
             it.copy(
                 playlist = playlist,
@@ -136,6 +181,7 @@ class DetailViewModel(
         }
         val resume = catalog.progressFor(PlaybackKeys.of(movie))?.positionMs ?: 0L
         val favorite = catalog.isFavorite(PlaybackKeys.of(movie))
+        loadedTarget = target
         _state.update {
             it.copy(
                 playlist = playlist,
@@ -168,6 +214,7 @@ class DetailViewModel(
             return
         }
         val favorite = catalog.isFavorite(PlaybackKeys.series(playlist.id, series.seriesId))
+        loadedTarget = target
         _state.update {
             it.copy(playlist = playlist, series = series, isFavorite = favorite, isLoading = false)
         }

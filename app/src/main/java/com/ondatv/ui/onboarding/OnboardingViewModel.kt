@@ -14,7 +14,6 @@ import com.ondatv.data.repo.SyncManager
 import com.ondatv.data.repo.SyncState
 import com.ondatv.data.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,52 +66,27 @@ class OnboardingViewModel(
         }
     }
 
-    private val pairingLock = Any()
-    private var pairingDesired = false
-    private var pairingClosed = false
+    private val pairingLifecycle = ServerLifecycle(
+        scope = viewModelScope,
+        onStart = pairing::start,
+        onStop = pairing::stop,
+        isRunning = { pairing.info.value != null },
+    )
 
     /**
      * Starts phone entry while Onboarding is in the foreground. Safe to call
      * repeatedly and off the main thread.
      */
-    fun startPairing() {
-        synchronized(pairingLock) {
-            if (pairingClosed) return
-            pairingDesired = true
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val shouldStart = synchronized(pairingLock) {
-                pairingDesired && !pairingClosed
-            }
-            if (!shouldStart) return@launch
-            pairing.start()
-            val shouldStop = synchronized(pairingLock) {
-                !pairingDesired || pairingClosed
-            }
-            if (shouldStop) pairing.stop()
-        }
-    }
+    fun startPairing() = pairingLifecycle.start()
 
     /**
      * Stops phone entry when Onboarding leaves the foreground, invalidating the
      * pairing code. Safe to call repeatedly.
      */
-    fun stopPairing() {
-        synchronized(pairingLock) { pairingDesired = false }
-        viewModelScope.launch(Dispatchers.IO) {
-            val shouldStop = synchronized(pairingLock) {
-                !pairingDesired || pairingClosed
-            }
-            if (shouldStop) pairing.stop()
-        }
-    }
+    fun stopPairing() = pairingLifecycle.stop()
 
     override fun onCleared() {
-        synchronized(pairingLock) {
-            pairingDesired = false
-            pairingClosed = true
-        }
-        pairing.stop()
+        pairingLifecycle.close()
     }
 
     /**
@@ -280,7 +254,8 @@ class OnboardingViewModel(
         fun parseBackupUrls(raw: String): List<String> =
             raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
-        private fun isHttpUrl(url: String): Boolean =
-            url.startsWith("http://") || url.startsWith("https://")
+        internal fun isHttpUrl(url: String): Boolean =
+            url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)
     }
 }

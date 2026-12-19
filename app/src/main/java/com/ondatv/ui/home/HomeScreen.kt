@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -743,7 +744,7 @@ private fun CategoryRail(
         item(key = "favorites") {
             FavoritesRow(favoritesOnly, selectedRequester, pickFavorites)
         }
-        items(categories, key = { it.id }) { category ->
+        items(categories, key = { "cat:${it.id}" }) { category ->
             CategoryRow(
                 category.name,
                 selectedId == category.id,
@@ -800,7 +801,7 @@ private fun BucketRail(
         item(key = "favorites") {
             FavoritesRow(favoritesOnly, selectedRequester, pickFavorites)
         }
-        items(buckets, key = { it.name }) { bucket ->
+        items(buckets, key = { "bucket:${it.name}" }) { bucket ->
             CategoryRow(
                 bucket.label,
                 selected == bucket,
@@ -983,45 +984,57 @@ private fun BrowseGrid(
             }
             .focusGroup(),
     ) {
-        rows.forEach { row ->
+        gridItems(
+            items = rows,
+            key = { it.key },
+            span = { row ->
+                when (row) {
+                    is GridRow.Carousel, is GridRow.Header -> GridItemSpan(maxLineSpan)
+                    is GridRow.Tile -> GridItemSpan(1)
+                }
+            },
+            contentType = { row ->
+                when (row) {
+                    is GridRow.Carousel -> "carousel"
+                    is GridRow.Header -> "header"
+                    is GridRow.Tile -> when (row.item) {
+                        is BrowseItem.Channel -> "channel"
+                        is BrowseItem.MovieItem -> "movie"
+                        is BrowseItem.SeriesItem -> "series"
+                    }
+                }
+            },
+        ) { row ->
             when (row) {
-                is GridRow.Carousel -> item(
-                    key = row.key,
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
-                    Column(rowModifier(row.key)) {
-                        SectionHeader(row.title)
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            contentPadding = PaddingValues(
-                                top = 6.dp,
-                                bottom = 6.dp,
-                                end = Overscan.horizontal,
-                            ),
-                        ) {
-                            items(row.items, key = { it.mediaKey }) { progress ->
-                                val fetched = state.metadata[progress.mediaKey]
-                                PosterCard(
-                                    title = progress.title,
-                                    imageUrl = progress.posterUrl ?: fetched?.posterUrl,
-                                    subtitle = fetched?.let {
-                                        cardMeta(it.year, primaryGenre(it.genres))
-                                    },
-                                    rating = fetched?.rating,
-                                    progress = progress.fraction,
-                                    onClick = {
-                                        onNavigate(BrowseDestination.ResumeKey(progress.mediaKey))
-                                    },
-                                )
-                            }
+                is GridRow.Carousel -> Column(rowModifier(row.key)) {
+                    SectionHeader(row.title)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(
+                            top = 6.dp,
+                            bottom = 6.dp,
+                            end = Overscan.horizontal,
+                        ),
+                    ) {
+                        items(row.items, key = { it.mediaKey }) { progress ->
+                            val fetched = state.metadata[progress.mediaKey]
+                            PosterCard(
+                                title = progress.title,
+                                imageUrl = progress.posterUrl ?: fetched?.posterUrl,
+                                subtitle = fetched?.let {
+                                    cardMeta(it.year, primaryGenre(it.genres))
+                                },
+                                rating = fetched?.rating,
+                                progress = progress.fraction,
+                                onClick = {
+                                    onNavigate(BrowseDestination.ResumeKey(progress.mediaKey))
+                                },
+                            )
                         }
                     }
                 }
 
-                is GridRow.Header -> item(
-                    key = row.key,
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
+                is GridRow.Header -> {
                     // Display-only. Headers used to be focusable, as a shortcut
                     // to the category in the rail, but that put a stop between
                     // every section: Down from the last row of tiles landed on
@@ -1031,59 +1044,57 @@ private fun BrowseGrid(
                     SectionHeader(row.title)
                 }
 
-                is GridRow.Tile -> item(key = row.key) {
-                    when (val browseItem = row.item) {
-                        is BrowseItem.Channel -> ChannelCard(
-                            modifier = rowModifier(row.key),
-                            name = browseItem.stream.name,
-                            logoUrl = browseItem.stream.logoUrl,
-                            channelNumber = browseItem.stream.num,
-                            nowTitle = browseItem.now?.title,
-                            nowProgress = browseItem.nowProgress,
-                            onClick = {
-                                onNavigate(BrowseDestination.Channel(browseItem.stream.streamId))
-                            },
-                        )
+                is GridRow.Tile -> when (val browseItem = row.item) {
+                    is BrowseItem.Channel -> ChannelCard(
+                        modifier = rowModifier(row.key),
+                        name = browseItem.stream.name,
+                        logoUrl = browseItem.stream.logoUrl,
+                        channelNumber = browseItem.stream.num,
+                        nowTitle = browseItem.now?.title,
+                        nowProgress = browseItem.nowProgress,
+                        onClick = {
+                            onNavigate(BrowseDestination.Channel(browseItem.stream.streamId))
+                        },
+                    )
 
-                        is BrowseItem.MovieItem -> PosterCard(
-                            modifier = rowModifier(row.key),
-                            title = browseItem.movie.name,
-                            imageUrl = browseItem.movie.posterUrl ?: fetchedFor(state, browseItem),
-                            subtitle = cardMeta(
-                                browseItem.movie.releaseDate?.take(4)
-                                    ?: state.metadata[browseItem.mediaKey]?.year,
-                                primaryGenre(
-                                    browseItem.movie.genre
-                                        ?: state.metadata[browseItem.mediaKey]?.genres,
-                                ),
+                    is BrowseItem.MovieItem -> PosterCard(
+                        modifier = rowModifier(row.key),
+                        title = browseItem.movie.name,
+                        imageUrl = browseItem.movie.posterUrl ?: fetchedFor(state, browseItem),
+                        subtitle = cardMeta(
+                            browseItem.movie.releaseDate?.take(4)
+                                ?: state.metadata[browseItem.mediaKey]?.year,
+                            primaryGenre(
+                                browseItem.movie.genre
+                                    ?: state.metadata[browseItem.mediaKey]?.genres,
                             ),
-                            rating = browseItem.movie.rating.takeIf { it > 0 }
-                                ?: state.metadata[browseItem.mediaKey]?.rating,
-                            progress = browseItem.progress,
-                            onClick = {
-                                onNavigate(BrowseDestination.Movie(browseItem.movie.streamId))
-                            },
-                        )
+                        ),
+                        rating = browseItem.movie.rating.takeIf { it > 0 }
+                            ?: state.metadata[browseItem.mediaKey]?.rating,
+                        progress = browseItem.progress,
+                        onClick = {
+                            onNavigate(BrowseDestination.Movie(browseItem.movie.streamId))
+                        },
+                    )
 
-                        is BrowseItem.SeriesItem -> PosterCard(
-                            modifier = rowModifier(row.key),
-                            title = browseItem.series.name,
-                            imageUrl = browseItem.series.posterUrl ?: fetchedFor(state, browseItem),
-                            subtitle = cardMeta(
-                                browseItem.series.releaseDate?.take(4)
-                                    ?: state.metadata[browseItem.mediaKey]?.year,
-                                primaryGenre(
-                                    browseItem.series.genre
-                                        ?: state.metadata[browseItem.mediaKey]?.genres,
-                                ),
+                    is BrowseItem.SeriesItem -> PosterCard(
+                        modifier = rowModifier(row.key),
+                        title = browseItem.series.name,
+                        imageUrl = browseItem.series.posterUrl ?: fetchedFor(state, browseItem),
+                        subtitle = cardMeta(
+                            browseItem.series.releaseDate?.take(4)
+                                ?: state.metadata[browseItem.mediaKey]?.year,
+                            primaryGenre(
+                                browseItem.series.genre
+                                    ?: state.metadata[browseItem.mediaKey]?.genres,
                             ),
-                            rating = browseItem.series.rating.takeIf { it > 0 }
-                                ?: state.metadata[browseItem.mediaKey]?.rating,
-                            onClick = {
-                                onNavigate(BrowseDestination.Series(browseItem.series.seriesId))
-                            },
-                        )
-                    }
+                        ),
+                        rating = browseItem.series.rating.takeIf { it > 0 }
+                            ?: state.metadata[browseItem.mediaKey]?.rating,
+                        onClick = {
+                            onNavigate(BrowseDestination.Series(browseItem.series.seriesId))
+                        },
+                    )
                 }
             }
         }
@@ -1169,7 +1180,7 @@ internal fun buildGridRows(state: BrowseUiState): List<GridRow> {
     for (category in state.categories) {
         val items = byCategory[category.id].orEmpty()
         if (items.isEmpty()) continue
-        rows += GridRow.Header(key = "header-${category.id}", title = category.name)
+        rows += GridRow.Header(key = "header-cat-${category.id}", title = category.name)
         items.forEach { rows += GridRow.Tile(it.key, it) }
     }
 
