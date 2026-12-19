@@ -45,10 +45,24 @@ class MetadataRepository(
 
     private val dao get() = database.metadata()
 
-    /** The last auth failure, for the settings screen to show. */
+    // Kept per service: a TVDB lookup that works says nothing about whether
+    // the TMDB key does, so it must not clear TMDB's error, and vice versa.
     @Volatile
-    var lastAuthError: String? = null
-        private set
+    private var tmdbAuthError: String? = null
+
+    @Volatile
+    private var tvdbAuthError: String? = null
+
+    /** The current auth failure, TMDB's first, for the settings screen to show. */
+    val lastAuthError: String?
+        get() = tmdbAuthError ?: tvdbAuthError
+
+    private fun setAuthError(source: String, message: String?) {
+        when (source) {
+            SOURCE_TMDB -> tmdbAuthError = message
+            SOURCE_TVDB -> tvdbAuthError = message
+        }
+    }
 
     /** True when the viewer has given at least one key. */
     suspend fun isConfigured(): Boolean = settings.current().hasAny
@@ -107,7 +121,7 @@ class MetadataRepository(
         } catch (e: MetadataAuthException) {
             // Surfaced in settings, not thrown at the screen: a bad key should
             // leave the catalogue perfectly usable, just undescribed.
-            lastAuthError = e.message
+            setAuthError(source, e.message)
             return TitleMetadata()
         } catch (e: CancellationException) {
             // The screen that asked is gone; that is not a failed lookup.
@@ -119,7 +133,7 @@ class MetadataRepository(
             return TitleMetadata()
         }
 
-        lastAuthError = null
+        setAuthError(source, null)
 
         // A year that was asked for and a result that disagrees with it is the
         // wrong title: TMDB falls back to an unfiltered search for some
@@ -148,7 +162,7 @@ class MetadataRepository(
     /** Drops one service's cached results, for when its key changes. */
     suspend fun clearSource(source: String) {
         dao.clearSource(source)
-        lastAuthError = null
+        setAuthError(source, null)
     }
 
     suspend fun clearAll() {

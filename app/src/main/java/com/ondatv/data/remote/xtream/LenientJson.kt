@@ -161,6 +161,89 @@ internal object LenientJson {
     }
 
     /**
+     * [readTopLevelList] for the big list endpoints, delivered in batches of
+     * up to [batchSize] to [sink] instead of as one list, so that peak memory
+     * is one batch rather than the whole catalogue. Returns the number of
+     * rows delivered.
+     *
+     * The same shapes and the same failure rules as [readLenientList]. Each
+     * element is parsed through [JsonReader.peekJson] — a second cursor over
+     * the bytes the live reader is about to consume, not a copy of them —
+     * and then skipped on the live reader. A [parse] that throws therefore
+     * costs its element only and cannot leave the live reader part-way
+     * through it; malformed JSON still fails the whole read when the skip
+     * reaches it.
+     *
+     * If entries were present but every one failed, the first failure is
+     * thrown; as nothing parsed, [sink] has not been called by then.
+     */
+    suspend fun <T> JsonReader.streamTopLevelList(
+        batchSize: Int,
+        parse: (JsonReader) -> T?,
+        sink: suspend (List<T>) -> Unit,
+    ): Int {
+        require(batchSize > 0) { "batchSize must be positive" }
+        val token = try {
+            peek()
+        } catch (_: EOFException) {
+            throw CatalogException("The panel returned an unexpected reply.")
+        }
+        when (token) {
+            JsonReader.Token.BEGIN_ARRAY,
+            JsonReader.Token.BEGIN_OBJECT,
+            JsonReader.Token.NULL,
+            -> Unit
+            else -> throw CatalogException("The panel returned an unexpected reply.")
+        }
+
+        var batch = ArrayList<T>(batchSize)
+        var delivered = 0
+        var entries = 0
+        var failure: Throwable? = null
+
+        suspend fun element() {
+            entries++
+            try {
+                peekJson().use { nested -> parse(nested)?.let(batch::add) }
+            } catch (e: Exception) {
+                if (failure == null) failure = e
+            }
+            skipValue()
+            if (batch.size >= batchSize) {
+                val full = batch
+                batch = ArrayList(batchSize)
+                delivered += full.size
+                sink(full)
+            }
+        }
+
+        suspend fun array() {
+            beginArray()
+            while (hasNext()) element()
+            endArray()
+        }
+
+        when (token) {
+            JsonReader.Token.BEGIN_ARRAY -> array()
+            JsonReader.Token.BEGIN_OBJECT -> {
+                beginObject()
+                while (hasNext()) {
+                    val key = nextName()
+                    if (key in LIST_WRAPPERS && peek() == JsonReader.Token.BEGIN_ARRAY) array() else element()
+                }
+                endObject()
+            }
+            else -> nextNull<Unit>()
+        }
+        if (batch.isNotEmpty()) {
+            delivered += batch.size
+            sink(batch)
+        }
+        if (delivered == 0 && entries > 0) failure?.let { throw it }
+        return delivered
+    }
+
+    /**
      * Calls [body] with each key of the current object; [body] must consume
      * the value. A non-object (`[]` for an empty section is common, `null`
      * too) is skipped and [body] is never called.

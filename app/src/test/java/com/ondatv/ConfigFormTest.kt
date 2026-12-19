@@ -10,6 +10,7 @@ import com.ondatv.data.remote.pairing.deleteRefusal
 import com.ondatv.data.remote.pairing.generateSessionToken
 import com.ondatv.data.remote.pairing.keyDecision
 import com.ondatv.data.remote.pairing.maskCredentials
+import com.ondatv.data.remote.pairing.originOf
 import com.ondatv.data.remote.pairing.playlistToAdd
 import com.ondatv.data.remote.pairing.playlistToUpdate
 import com.ondatv.data.remote.pairing.sessionCookieHeader
@@ -199,7 +200,10 @@ class ConfigFormTest {
         assertFalse(html.contains("pw-secret"))
         assertFalse(html.contains("m3u-secret"))
         assertFalse(html.contains("epg-secret"))
-        assertTrue(html.contains("http://h/get.php?username=bob&amp;password=••••"))
+        // The M3U summary shows only where the playlist lives: a token in its
+        // path is beyond any masking.
+        assertTrue(html.contains("http://h<br>"))
+        assertFalse(html.contains("http://h/get.php"))
         // What may be edited in place is there.
         assertTrue(html.contains("value=\"http://panel:8080\""))
         assertTrue(html.contains("value=\"bob\""))
@@ -305,5 +309,22 @@ class ConfigFormTest {
         val html = unlockPageHtml()
         assertTrue(html.contains("name=\"code\""))
         assertEquals(1, Regex("<form").findAll(html).count())
+    }
+
+    @Test
+    fun `the origin of an address is its scheme, host and port only`() {
+        assertEquals("http://h:8080", originOf("http://h:8080/get/tok3n/list.m3u?x=1#frag"))
+        assertEquals("https://cdn.example", originOf("HTTPS://u:pw@cdn.example?password=x"))
+        assertEquals("http://h", originOf(" http://h "))
+        assertEquals("", originOf("not a url"))
+        assertEquals("", originOf("http://"))
+    }
+
+    @Test
+    fun `an M3U path token is not on the page`() {
+        val m3u = xtream.copy(id = 9, kind = PlaylistKind.M3U, m3uUrl = "http://cdn.example:81/play/Zx9Tok3n/list.m3u")
+        val html = configPageHtml(listOf(m3u), SavedKeys(tmdb = false, tvdb = false))
+        assertFalse(html.contains("Zx9Tok3n"))
+        assertTrue(html.contains("http://cdn.example:81<br>"))
     }
 }

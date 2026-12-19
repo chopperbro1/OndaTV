@@ -2,9 +2,11 @@ package com.ondatv.data.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -65,7 +67,15 @@ internal fun resolveActivePlaylist(storedId: Long?, playlists: List<Playlist>): 
 internal fun activeIdAfterDelete(storedId: Long?, deletedId: Long, remaining: List<Playlist>): Long? =
     if (storedId == deletedId) remaining.firstOrNull()?.id else storedId
 
-private val Context.preferences: DataStore<Preferences> by preferencesDataStore(name = "settings")
+/**
+ * A corrupt settings file (a power cut mid-write on a TV box) is replaced with
+ * empty settings rather than throwing on every read, which would leave the
+ * app unable to start until its data was cleared.
+ */
+private val Context.preferences: DataStore<Preferences> by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * The live switch behind the dialogue-boost setting; see

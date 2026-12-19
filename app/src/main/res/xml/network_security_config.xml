@@ -5,6 +5,10 @@
   reviewable decision rather than a blanket manifest flag, and to keep the
   system trust store (plus user-installed CAs, which self-hosted panels often
   need) in play for the HTTPS hosts that do work.
+
+  The metadata services are fixed, public, HTTPS-only hosts that receive the
+  viewer's API keys, so they get the strict treatment: no cleartext, and only
+  the system trust store, so a user-installed CA cannot intercept them.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
@@ -13,4 +17,12 @@
             <certificates src="user" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.themoviedb.org</domain>
+        <domain includeSubdomains="false">image.tmdb.org</domain>
+        <domain includeSubdomains="false">api4.thetvdb.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

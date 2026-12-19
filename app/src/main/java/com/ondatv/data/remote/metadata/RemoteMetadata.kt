@@ -65,13 +65,30 @@ object TitleCleaner {
 
     private val SPACE_RUN = Regex("""\s{2,}""")
 
+    /** Every standalone four-digit year, matches allowed to share separators. */
+    private val YEAR_CANDIDATE = Regex("""(?:(?<=[\s.\-_(\[])|^)((?:19|20)\d{2})(?=[\s.\-_)\]]|$)""")
+
+    /** A year in brackets anywhere: `(2017)`, `[2019]`. */
+    private val ANY_BRACKETED_YEAR = Regex("""[(\[]((?:19|20)\d{2})[)\]]""")
+
     /**
-     * The year in [raw], if it carries one.
+     * The release year in [raw], if it carries one.
      *
      * Used to narrow a search: two films share a title far more often than two
-     * films share a title and a release year.
+     * films share a title and a release year — which also means a wrong year
+     * finds nothing, so this only answers when it is fairly sure:
+     *  - a bracketed year is always the release year (`1917 (2019)`);
+     *  - otherwise the last year with more of the name after it
+     *    (`Dune.2021.1080p`), as release junk follows the year;
+     *  - a year that ends the name, or is the whole of it, is taken to be
+     *    part of the title (`Blade Runner 2049`, `1917`), and gives null.
      */
-    fun year(raw: String): String? = YEAR.find(raw)?.groupValues?.get(1)
+    fun year(raw: String): String? {
+        ANY_BRACKETED_YEAR.findAll(raw).lastOrNull()?.let { return it.groupValues[1] }
+        return YEAR_CANDIDATE.findAll(raw)
+            .lastOrNull { match -> raw.substring(match.range.last + 1).any { it.isLetterOrDigit() } }
+            ?.groupValues?.get(1)
+    }
 
     /**
      * Removes a year that has more of the name after it, and leaves one that

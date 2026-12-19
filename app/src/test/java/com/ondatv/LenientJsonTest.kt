@@ -8,6 +8,8 @@ import com.ondatv.data.remote.xtream.LenientJson.lenientString
 import com.ondatv.data.remote.xtream.LenientJson.readLenientList
 import com.ondatv.data.remote.xtream.LenientJson.readObject
 import com.ondatv.data.remote.xtream.LenientJson.readTopLevelList
+import com.ondatv.data.remote.xtream.LenientJson.streamTopLevelList
+import kotlinx.coroutines.runBlocking
 import com.squareup.moshi.JsonReader
 import okio.Buffer
 import org.junit.Assert.assertEquals
@@ -222,5 +224,70 @@ class LenientJsonTest {
         assertEquals(listOf(9), wrapped)
         assertEquals(emptyList<Int>(), reader("[]").readTopLevelList { r -> r.lenientInt() })
         assertEquals(emptyList<Int>(), reader("null").readTopLevelList { r -> r.lenientInt() })
+    }
+
+    // MARK: - streaming list reader
+
+    private fun streamIds(json: String, batchSize: Int = 2): Pair<List<List<Int>>, Int> = runBlocking {
+        val batches = ArrayList<List<Int>>()
+        val delivered = reader(json).streamTopLevelList(
+            batchSize,
+            parse = { r ->
+                var id: Int? = null
+                r.readObject { key -> if (key == "id") id = r.lenientInt() else r.skipValue() }
+                id
+            },
+        ) { batches += it }
+        batches to delivered
+    }
+
+    @Test
+    fun `stream delivers bounded batches in order`() {
+        val (batches, delivered) = streamIds("""[{"id":1},{"id":"2"},{"id":3},{"id":4},{"id":5}]""")
+        assertEquals(listOf(listOf(1, 2), listOf(3, 4), listOf(5)), batches)
+        assertEquals(5, delivered)
+    }
+
+    @Test
+    fun `stream accepts the keyed and wrapped shapes`() {
+        assertEquals(listOf(listOf(1, 2)), streamIds("""{"0":{"id":1},"1":{"id":2}}""").first)
+        assertEquals(listOf(listOf(7)), streamIds("""{"data":[{"id":7}]}""").first)
+        assertEquals(0, streamIds("null").second)
+        assertEquals(0, streamIds("[]").second)
+    }
+
+    @Test
+    fun `stream drops elements that fail or parse to null and keeps going`() {
+        val (batches, delivered) = runBlocking {
+            val out = ArrayList<List<String>>()
+            val n = reader("""[{"id":"a"},{"id":"boom"},{"x":1},{"id":"b"}]""").streamTopLevelList(
+                10,
+                parse = { r ->
+                    var id: String? = null
+                    r.readObject { key -> if (key == "id") id = r.lenientString() else r.skipValue() }
+                    if (id == "boom") error("bad element")
+                    id
+                },
+            ) { out += it }
+            out to n
+        }
+        assertEquals(listOf(listOf("a", "b")), batches)
+        assertEquals(2, delivered)
+    }
+
+    @Test
+    fun `stream rethrows when every element failed`() {
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                reader("""[{"id":1},{"id":2}]""").streamTopLevelList(10, parse = { error("nope") }) { }
+            }
+        }
+    }
+
+    @Test
+    fun `stream rejects scalar replies`() {
+        for (json in listOf("\"Unauthorized\"", "false", "<html>", "")) {
+            assertThrows(CatalogException::class.java) { streamIds(json) }
+        }
     }
 }

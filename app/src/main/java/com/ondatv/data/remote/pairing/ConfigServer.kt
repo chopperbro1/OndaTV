@@ -2,6 +2,7 @@ package com.ondatv.data.remote.pairing
 
 import com.ondatv.data.model.Playlist
 import com.ondatv.data.remote.CatalogException
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.settings.resolveActivePlaylist
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -203,6 +204,11 @@ internal class ConfigServer(
             return Response("405 Method Not Allowed", homePage(session), "Allow: POST")
         }
         if (request.path == "/unlock") {
+            // A cross-site form must not be able to guess codes from the
+            // phone's browser, nor plant a session in it.
+            if (request.isCrossSite) {
+                return Response("403 Forbidden", unlockPageHtml(CROSS_SITE))
+            }
             // Reloading the page that /unlock returned sends the used code again.
             // A browser that is already in should not be thrown out for that.
             if (session != null) return Response("200 OK", homePage(session))
@@ -213,12 +219,8 @@ internal class ConfigServer(
             return Response("403 Forbidden", unlockPageHtml("Enter the code shown on the TV first."))
         }
         // Reject cross-site mutating requests when the browser advertises origin context.
-        val fetchSite = request.secFetchSite
-        if (fetchSite != null && fetchSite != "same-origin" && fetchSite != "none") {
-            return Response(
-                "403 Forbidden",
-                configPage(session, "Cross-site requests are not allowed."),
-            )
+        if (request.isCrossSite) {
+            return Response("403 Forbidden", configPage(session, CROSS_SITE))
         }
         val fields = parseFields(request.body)
         val submittedCsrf = fields[ConfigFields.CSRF].orEmpty()
@@ -389,8 +391,10 @@ internal class ConfigServer(
             throw e // stop() was called; there is no one left to answer.
         } catch (e: Exception) {
             // Only messages written for the user, and those masked: others,
-            // such as a URL parser's, can quote a submitted address.
-            val message = (e as? CatalogException)?.message?.let(::maskCredentials)
+            // such as a URL parser's, can quote a submitted address. The
+            // error-text redaction, not the URL one: these are sentences that
+            // may quote a URL anywhere, or an authorization header.
+            val message = (e as? CatalogException)?.message?.let(::redactErrorText)
             refuse(session, message ?: "Something went wrong. Check the details and try again.", rejected)
         }
 
@@ -404,5 +408,6 @@ internal class ConfigServer(
 
     private companion object {
         const val PLAYLIST_GONE = "That playlist no longer exists."
+        const val CROSS_SITE = "Cross-site requests are not allowed."
     }
 }

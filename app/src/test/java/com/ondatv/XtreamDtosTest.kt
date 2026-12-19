@@ -7,10 +7,12 @@ import com.ondatv.data.remote.xtream.parseSeries
 import com.ondatv.data.remote.xtream.parseSeriesInfo
 import com.ondatv.data.remote.xtream.parseVodInfo
 import com.ondatv.data.remote.xtream.parseVodStream
+import com.ondatv.data.remote.CatalogException
 import com.squareup.moshi.JsonReader
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
@@ -135,5 +137,15 @@ class XtreamDtosTest {
         // The key is not trimmed before it is read as a number.
         val padded = parseSeriesInfo(reader("""{"episodes":{" 2":[{"id":"1","season":5}]}}"""))
         assertEquals(setOf(5), padded.episodes.keys)
+    }
+
+    @Test
+    fun `info replies that are not objects are refused, not read as empty`() {
+        for (json in listOf("[]", "false", "\"Unauthorized\"", "<html>", "")) {
+            assertThrows(CatalogException::class.java) { parseSeriesInfo(reader(json)) }
+            assertThrows(CatalogException::class.java) { parseVodInfo(reader(json)) }
+        }
+        // An object with nothing in it is still an answer.
+        assertEquals(emptyMap<Int, Any>(), parseSeriesInfo(reader("{}")).episodes)
     }
 }

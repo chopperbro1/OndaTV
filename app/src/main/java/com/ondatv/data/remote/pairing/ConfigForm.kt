@@ -79,6 +79,24 @@ private fun unmask(submitted: List<String>, stored: List<String>): List<String> 
     }
 }
 
+/**
+ * Only `scheme://host[:port]` of [url], without userinfo, path, query or
+ * fragment; empty when it has no recognisable scheme and host. Pure string
+ * work, as this file is unit-tested without Android.
+ */
+internal fun originOf(url: String): String {
+    val trimmed = url.trim()
+    val schemeEnd = trimmed.indexOf("://")
+    if (schemeEnd <= 0) return ""
+    val scheme = trimmed.substring(0, schemeEnd)
+    if (!scheme.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }) return ""
+    val rest = trimmed.substring(schemeEnd + 3)
+    val authority = rest.substring(0, rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it })
+    val hostPort = authority.substringAfterLast('@')
+    if (hostPort.isEmpty()) return ""
+    return "${scheme.lowercase()}://$hostPort"
+}
+
 // MARK: - Decisions
 
 /**
@@ -283,7 +301,10 @@ private fun playlistHtml(
     typed: Map<String, String>?,
     csrfInput: String,
 ): String {
-    val source = if (playlist.isXtream) playlist.normalizedServerUrl else playlist.m3uUrl
+    // An M3U address is often a provider token in its path
+    // (`/get/abc123/playlist.m3u`), which no masking can recognise, so the
+    // summary shows only where it points. The edit form never shows it at all.
+    val source = if (playlist.isXtream) maskCredentials(playlist.normalizedServerUrl) else originOf(playlist.m3uUrl)
     val synced = playlist.lastSyncedAt
         ?.let { DateFormat.getDateTimeInstance().format(Date(it)) }
         ?: "Never"
@@ -303,7 +324,7 @@ private fun playlistHtml(
     <section>
     <h3>${escapeHtml(playlist.name)}</h3>
     <p class="hint">${if (playlist.isXtream) "Xtream Codes" else "M3U"}<br>
-    ${escapeHtml(maskCredentials(source))}<br>
+    ${escapeHtml(source)}<br>
     Backup servers: ${playlist.backupUrls.size}<br>
     Last synced: ${escapeHtml(synced)}</p>
     $opening

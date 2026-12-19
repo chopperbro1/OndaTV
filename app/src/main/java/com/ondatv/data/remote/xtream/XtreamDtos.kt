@@ -11,6 +11,8 @@ import com.ondatv.data.remote.xtream.LenientJson.lenientString
 import com.ondatv.data.remote.xtream.LenientJson.readLenientList
 import com.ondatv.data.remote.xtream.LenientJson.readObject
 import com.squareup.moshi.JsonReader
+import com.ondatv.data.remote.CatalogException
+import java.io.EOFException
 
 /*
  * Streaming readers for each player_api.php response.
@@ -304,6 +306,7 @@ internal fun parseVodInfo(reader: JsonReader): XtVodInfo {
     var genre: String? = null
     var extension: String? = null
 
+    reader.requireObject()
     reader.readObject { section ->
         when (section) {
             "info" -> reader.readObject { key ->
@@ -510,6 +513,7 @@ internal fun parseSeriesInfo(reader: JsonReader): XtSeriesInfoResponse {
         seasons.getOrPut(season) { ArrayList() }.addAll(episodes)
     }
 
+    reader.requireObject()
     reader.readObject { section ->
         when (section) {
             "info" -> reader.readObject { key ->
@@ -617,3 +621,23 @@ internal fun parseEpgEntry(reader: JsonReader): XtEpgEntry? {
         endMillis = end,
     )
 }
+
+/**
+ * Fails unless the reply is a JSON object, as `get_vod_info` and
+ * `get_series_info` always are when they answer at all.
+ *
+ * Without this an HTML page, `false` or `[]` read as an object with no
+ * sections: a title with no details, or a series with no episodes, and
+ * nothing to say the panel had actually refused. The message is a
+ * [CatalogException], so the client passes it on as written.
+ */
+private fun JsonReader.requireObject() {
+    val token = try {
+        peek()
+    } catch (_: EOFException) {
+        throw CatalogException(UNEXPECTED_REPLY)
+    }
+    if (token != JsonReader.Token.BEGIN_OBJECT) throw CatalogException(UNEXPECTED_REPLY)
+}
+
+private const val UNEXPECTED_REPLY = "The panel returned an unexpected reply."

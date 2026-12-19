@@ -14,15 +14,16 @@ import com.ondatv.data.model.Playlist
 import com.ondatv.data.remote.CatalogException
 import com.ondatv.data.remote.Http
 import com.ondatv.data.remote.LanguageDetector
-import com.ondatv.data.remote.await
 import com.ondatv.data.remote.epg.XmltvParser
 import com.ondatv.data.remote.m3u.M3uClassifier
 import com.ondatv.data.remote.m3u.M3uEntry
 import com.ondatv.data.remote.m3u.M3uParser
 import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.remote.sanitizeThrowable
+import com.ondatv.data.remote.useResponse
 import com.ondatv.data.remote.xtream.XtreamClient
 import com.ondatv.data.remote.xtream.XtreamUrls
+import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
@@ -33,6 +34,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,18 +81,23 @@ internal fun httpUrl(raw: String?): String? {
 
 /**
  * Validates the first non-blank line of an M3U response before clearing any
- * existing catalogue. Rejects empty bodies, HTML/XML error pages, and plain
- * error text, while accepting extended M3U (`#EXTM3U` / `#EXTINF:`) and plain
- * URL lists (`http://` / `https://`).
+ * existing catalogue. Accepts a line that starts (after a BOM and
+ * whitespace) with the `#EXTM3U` header, an `#EXTINF:` entry of a playlist
+ * that omits the header, or an `http://` / `https://` URL of a plain list.
+ * Everything else — empty bodies, HTML/XML error pages, JSON, and error text
+ * that merely mentions a URL somewhere — is rejected.
  */
 internal fun isValidM3uFirstLine(line: String?): Boolean {
-    val trimmed = line?.trimStart('\uFEFF')?.trim().orEmpty()
-    if (trimmed.isEmpty() || trimmed.startsWith("<")) return false
+    val trimmed = line?.let(::stripBom)?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
     return M3uParser.isDirective(trimmed, "#EXTM3U") ||
         M3uParser.isDirective(trimmed, "#EXTINF:") ||
-        trimmed.contains("http://", ignoreCase = true) ||
-        trimmed.contains("https://", ignoreCase = true)
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
 }
+
+/** [line] without any byte-order marks, wherever a careless export left them. */
+internal fun stripBom(line: String): String = line.replace("\uFEFF", "")
 
 /**
  * Peeks the first two bytes of [source] without consuming them to detect the
@@ -258,6 +266,13 @@ class SyncManager(
                 }
                 return
             } catch (e: CancellationException) {
+                // Cancelled mid-attempt: the cleared guide URL must not stay
+                // cleared, and the restore must run although we are cancelled.
+                if (rotatesEpg) {
+                    withContext(NonCancellable) {
+                        db.playlists().setEpgUrl(playlist.id, epgBefore.orEmpty())
+                    }
+                }
                 throw e
             } catch (e: Exception) {
                 Log.w(
@@ -322,9 +337,13 @@ class SyncManager(
             XtreamUrls.xmltv(playlist)?.let { db.playlists().setEpgUrl(playlist.id, it) }
         }
 
+        // Each section is cleared and refilled in one transaction, written
+        // batch by batch from the streaming reader as the reply arrives, so
+        // only one batch of DTOs is ever in memory and a failure part-way
+        // rolls the section back to the old catalogue. The small category
+        // lists are fetched first, outside it.
         step("Live channels", 0.1f)
         val liveCategories = xtream.liveCategories(playlist)
-        val liveStreams = xtream.liveStreams(playlist)
         // The category's own name is a language signal too — panels tag whole
         // sections (`|EN| DRAMA`) far more reliably than individual channels.
         val liveCategoryNames = liveCategories.associate { it.categoryId to it.categoryName }
@@ -336,28 +355,28 @@ class SyncManager(
                     CategoryEntity(playlist.id, ContentKind.LIVE, c.categoryId, c.categoryName, index)
                 }
             )
-            liveStreams.asSequence()
-                .map { s ->
-                    LiveStreamEntity(
-                        playlistId = playlist.id,
-                        streamId = s.streamId ?: 0,
-                        name = s.name?.trim().orEmpty().ifEmpty { "Channel ${s.streamId}" },
-                        logoUrl = httpUrl(s.streamIcon),
-                        categoryId = s.categoryId,
-                        epgChannelId = s.epgChannelId?.trim()?.ifEmpty { null },
-                        directUrl = null,
-                        isAdult = s.isAdult,
-                        num = s.num,
-                        language = LanguageDetector.detect(s.name, liveCategoryNames[s.categoryId]),
-                    )
-                }
-                .chunked(writeBatch)
-                .forEach { db.liveStreams().upsertAll(it) }
+            xtream.streamLiveStreams(playlist, writeBatch) { batch ->
+                db.liveStreams().upsertAll(
+                    batch.map { s ->
+                        LiveStreamEntity(
+                            playlistId = playlist.id,
+                            streamId = s.streamId ?: 0,
+                            name = s.name?.trim().orEmpty().ifEmpty { "Channel ${s.streamId}" },
+                            logoUrl = httpUrl(s.streamIcon),
+                            categoryId = s.categoryId,
+                            epgChannelId = s.epgChannelId?.trim()?.ifEmpty { null },
+                            directUrl = null,
+                            isAdult = s.isAdult,
+                            num = s.num,
+                            language = LanguageDetector.detect(s.name, liveCategoryNames[s.categoryId]),
+                        )
+                    }
+                )
+            }
         }
 
         step("Movies", 0.4f)
         val vodCategories = xtream.vodCategories(playlist)
-        val vodStreams = xtream.vodStreams(playlist)
         val vodCategoryNames = vodCategories.associate { it.categoryId to it.categoryName }
         db.withTransaction {
             db.categories().clear(playlist.id, ContentKind.MOVIE)
@@ -367,68 +386,70 @@ class SyncManager(
                     CategoryEntity(playlist.id, ContentKind.MOVIE, c.categoryId, c.categoryName, index)
                 }
             )
-            vodStreams.asSequence()
-                .map { v ->
-                    MovieEntity(
-                        playlistId = playlist.id,
-                        streamId = v.streamId ?: 0,
-                        name = v.name?.trim().orEmpty().ifEmpty { "Movie ${v.streamId}" },
-                        posterUrl = httpUrl(v.streamIcon),
-                        categoryId = v.categoryId,
-                        containerExtension = v.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
-                        rating = v.rating,
-                        plot = null,
-                        genre = null,
-                        releaseDate = null,
-                        durationSecs = null,
-                        director = null,
-                        actors = null,
-                        tmdbId = v.tmdb,
-                        directUrl = null,
-                        addedAt = v.addedAt,
-                        language = LanguageDetector.detect(v.name, vodCategoryNames[v.categoryId]),
-                    )
-                }
-                .chunked(writeBatch)
-                .forEach { db.movies().upsertAll(it) }
+            xtream.streamVodStreams(playlist, writeBatch) { batch ->
+                db.movies().upsertAll(
+                    batch.map { v ->
+                        MovieEntity(
+                            playlistId = playlist.id,
+                            streamId = v.streamId ?: 0,
+                            name = v.name?.trim().orEmpty().ifEmpty { "Movie ${v.streamId}" },
+                            posterUrl = httpUrl(v.streamIcon),
+                            categoryId = v.categoryId,
+                            containerExtension = v.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
+                            rating = v.rating,
+                            plot = null,
+                            genre = null,
+                            releaseDate = null,
+                            durationSecs = null,
+                            director = null,
+                            actors = null,
+                            tmdbId = v.tmdb,
+                            directUrl = null,
+                            addedAt = v.addedAt,
+                            language = LanguageDetector.detect(v.name, vodCategoryNames[v.categoryId]),
+                        )
+                    }
+                )
+            }
         }
 
         step("Series", 0.7f)
         val seriesCategories = xtream.seriesCategories(playlist)
-        val seriesList = xtream.series(playlist)
         val seriesCategoryNames = seriesCategories.associate { it.categoryId to it.categoryName }
         db.withTransaction {
             db.categories().clear(playlist.id, ContentKind.SERIES)
             db.series().clear(playlist.id)
-            // Preserve episodes referenced by watch_progress so Continue Watching
-            // rows remain playable after a re-sync.
+            // Keeps every episode of a series that has one in progress, so
+            // Continue Watching rows stay playable and the series still lists
+            // all its episodes; the rest are fetched again on view.
             db.episodes().clearExceptInProgress(playlist.id)
             db.categories().upsertAll(
                 seriesCategories.mapIndexed { index, c ->
                     CategoryEntity(playlist.id, ContentKind.SERIES, c.categoryId, c.categoryName, index)
                 }
             )
-            seriesList.asSequence()
-                .map { s ->
-                    SeriesEntity(
-                        playlistId = playlist.id,
-                        seriesId = s.seriesId ?: 0,
-                        name = s.name?.trim().orEmpty().ifEmpty { "Series ${s.seriesId}" },
-                        posterUrl = httpUrl(s.cover),
-                        categoryId = s.categoryId,
-                        plot = s.plot,
-                        genre = s.genre,
-                        actors = s.cast,
-                        director = s.director,
-                        releaseDate = s.releaseDate,
-                        rating = s.rating,
-                        tmdbId = s.tmdb,
-                        addedAt = s.lastModified,
-                        language = LanguageDetector.detect(s.name, seriesCategoryNames[s.categoryId]),
-                    )
-                }
-                .chunked(writeBatch)
-                .forEach { db.series().upsertAll(it) }
+            xtream.streamSeries(playlist, writeBatch) { batch ->
+                db.series().upsertAll(
+                    batch.map { s ->
+                        SeriesEntity(
+                            playlistId = playlist.id,
+                            seriesId = s.seriesId ?: 0,
+                            name = s.name?.trim().orEmpty().ifEmpty { "Series ${s.seriesId}" },
+                            posterUrl = httpUrl(s.cover),
+                            categoryId = s.categoryId,
+                            plot = s.plot,
+                            genre = s.genre,
+                            actors = s.cast,
+                            director = s.director,
+                            releaseDate = s.releaseDate,
+                            rating = s.rating,
+                            tmdbId = s.tmdb,
+                            addedAt = s.lastModified,
+                            language = LanguageDetector.detect(s.name, seriesCategoryNames[s.categoryId]),
+                        )
+                    }
+                )
+            }
         }
     }
 
@@ -452,54 +473,32 @@ class SyncManager(
         step("Downloading playlist", 0.05f)
 
         withContext(Dispatchers.IO) {
-            val response = try {
-                Http.catalog.newCall(Http.request(url)).await()
-            } catch (e: IOException) {
-                throw CatalogException(
-                    "Could not download the playlist: ${redactErrorText(e.message.orEmpty())}",
-                    e,
-                )
-            }
+            // Downloaded in full before the database is touched: a write
+            // transaction held across a slow transfer of hundreds of
+            // megabytes would block every other write in the app (progress,
+            // favourites) for the length of the download.
+            val file = File.createTempFile("onda-m3u-", ".m3u", File(System.getProperty("java.io.tmpdir")))
+            try {
+                downloadM3u(url, file)
 
-            response.use { res ->
-                if (!res.isSuccessful) {
-                    throw CatalogException("The playlist URL returned HTTP ${res.code}.")
-                }
-                val body = res.body ?: throw CatalogException("The playlist was empty.")
-
+                step("Importing entries", null)
+                // Clear and import inside one transaction so a read error,
+                // cancellation or empty result rolls back to the previous
+                // catalogue intact.
                 try {
-                    body.charStream().buffered().use { reader ->
-                        val firstLine = generateSequence { reader.readLine() }
-                            .firstOrNull { it.trimStart('\uFEFF').trim().isNotEmpty() }
-                        if (!isValidM3uFirstLine(firstLine)) {
-                            throw CatalogException(
-                                "The playlist URL did not return a valid M3U playlist."
-                            )
-                        }
-                        val lines = sequence {
-                            yield(firstLine!!)
-                            while (true) {
-                                val next = reader.readLine() ?: break
-                                yield(next)
-                            }
-                        }
+                    db.withTransaction {
+                        db.categories().clear(playlist.id, ContentKind.LIVE)
+                        db.categories().clear(playlist.id, ContentKind.MOVIE)
+                        db.categories().clear(playlist.id, ContentKind.SERIES)
+                        db.liveStreams().clear(playlist.id)
+                        db.movies().clear(playlist.id)
+                        db.series().clear(playlist.id)
+                        db.episodes().clear(playlist.id)
 
-                        step("Importing entries", null)
-                        // Clear and import inside one transaction so a mid-stream
-                        // read error or cancellation rolls back to the previous
-                        // catalogue intact.
-                        db.withTransaction {
-                            db.categories().clear(playlist.id, ContentKind.LIVE)
-                            db.categories().clear(playlist.id, ContentKind.MOVIE)
-                            db.categories().clear(playlist.id, ContentKind.SERIES)
-                            db.liveStreams().clear(playlist.id)
-                            db.movies().clear(playlist.id)
-                            db.series().clear(playlist.id)
-                            db.episodes().clear(playlist.id)
-
-                            val importer = M3uImporter(db, playlist, writeBatch)
+                        val importer = M3uImporter(db, playlist, writeBatch)
+                        file.bufferedReader(Charsets.UTF_8).use { reader ->
                             M3uParser.parse(
-                                lines = lines,
+                                lines = generateSequence { reader.readLine() },
                                 onHeader = { header ->
                                     // The playlist's own guide URL, unless the user set one.
                                     val embedded = header.epgUrl
@@ -508,16 +507,65 @@ class SyncManager(
                                     }
                                 },
                             ) { batch -> importer.consume(batch) }
-                            importer.finish()
                         }
+                        if (importer.accepted == 0) {
+                            throw CatalogException(
+                                "The playlist has no playable entries, so the current catalogue was kept."
+                            )
+                        }
+                        importer.finish()
                     }
                 } catch (e: IOException) {
                     throw CatalogException(
-                        "Could not download the playlist: ${redactErrorText(e.message.orEmpty())}",
+                        "Could not read the downloaded playlist: ${redactErrorText(e.message.orEmpty())}",
                         e,
                     )
                 }
+            } finally {
+                file.delete()
             }
+        }
+    }
+
+    /**
+     * Streams the playlist at [url] into [file], checking the status and the
+     * first non-blank line on the way so an error page never reaches the
+     * import. The first line is written without its BOM, which the parser
+     * would otherwise see as part of `#EXTM3U`.
+     */
+    private suspend fun downloadM3u(url: String, file: File) {
+        val request = Http.request(url)
+        try {
+            Http.catalog.useResponse(request, gate = Http.catalogGate(request)) { res ->
+                if (!res.isSuccessful) {
+                    throw CatalogException("The playlist URL returned HTTP ${res.code}.")
+                }
+                val body = res.body ?: throw CatalogException("The playlist was empty.")
+                val ctx = currentCoroutineContext()
+                body.charStream().buffered().use { reader ->
+                    val firstLine = generateSequence { reader.readLine() }
+                        .firstOrNull { stripBom(it).trim().isNotEmpty() }
+                    if (!isValidM3uFirstLine(firstLine)) {
+                        throw CatalogException("The playlist URL did not return a valid M3U playlist.")
+                    }
+                    file.bufferedWriter(Charsets.UTF_8).use { out ->
+                        out.write(stripBom(firstLine!!))
+                        out.write("\n")
+                        val buffer = CharArray(64 * 1024)
+                        while (true) {
+                            ctx.ensureActive()
+                            val count = reader.read(buffer)
+                            if (count == -1) break
+                            out.write(buffer, 0, count)
+                        }
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            throw CatalogException(
+                "Could not download the playlist: ${redactErrorText(e.message.orEmpty())}",
+                e,
+            )
         }
     }
 
@@ -533,6 +581,10 @@ class SyncManager(
         private val batchSize: Int,
     ) {
         var pendingEpgUrl: String? = null
+
+        /** Entries with a usable URL seen so far; zero means nothing to import. */
+        var accepted = 0
+            private set
 
         private val live = ArrayList<LiveStreamEntity>(batchSize)
         private val movies = ArrayList<MovieEntity>(batchSize)
@@ -552,6 +604,7 @@ class SyncManager(
         suspend fun consume(batch: List<M3uEntry>) {
             for (entry in batch) {
                 if (!entry.url.contains("://")) continue
+                accepted++
                 // Classified once: the regex scan is the single most expensive
                 // thing done per entry, and there may be a million of them.
                 val classified = M3uClassifier.classification(entry)
@@ -705,12 +758,12 @@ class SyncManager(
         val windowEnd = now + RETAIN_FUTURE_MILLIS
 
         withContext(Dispatchers.IO) {
-            val response = Http.catalog.newCall(Http.request(url)).await()
-            response.use { res ->
+            val request = Http.request(url)
+            Http.catalog.useResponse(request, gate = Http.catalogGate(request)) { res ->
                 if (!res.isSuccessful) {
                     throw CatalogException("The guide URL returned HTTP ${res.code}.")
                 }
-                val body = res.body ?: return@use
+                val body = res.body ?: return@useResponse
 
                 db.epg().pruneBefore(playlist.id, windowStart)
                 // The rows already stored. The table has no natural key to
@@ -728,10 +781,14 @@ class SyncManager(
                 val raw = source.inputStream()
                 val stream = if (isGzipStream(source)) GZIPInputStream(raw) else raw
 
+                // The parser's callback is not a suspend function, so it
+                // checks for cancellation against the context captured here.
+                val ctx = currentCoroutineContext()
                 val pending = ArrayList<EpgListingEntity>(writeBatch)
                 try {
                     stream.use { input ->
                         XmltvParser.parse(input) { programmes ->
+                            ctx.ensureActive()
                             for (p in programmes) {
                                 if (p.endMillis < windowStart || p.startMillis > windowEnd) continue
                                 pending.add(
@@ -756,6 +813,7 @@ class SyncManager(
                             }
                         }
                     }
+                    ctx.ensureActive()
                     if (pending.isNotEmpty()) {
                         db.epg().insertAllBlocking(pending)
                         inserted += pending.size
@@ -770,8 +828,12 @@ class SyncManager(
                 }
                 // Only once the new guide is fully in, and only if it brought
                 // anything: a feed that parsed to nothing keeps the old guide.
+                // Not cancellable: the new rows are already in, and stopping
+                // here would leave the old and new guides side by side.
                 if (inserted > 0 && previousMaxId != null) {
-                    db.epg().deleteUpTo(playlist.id, previousMaxId)
+                    withContext(NonCancellable) {
+                        db.epg().deleteUpTo(playlist.id, previousMaxId)
+                    }
                 }
             }
         }
