@@ -123,7 +123,8 @@ class DialogueBoostProcessor : BaseAudioProcessor() {
             var peak = 0f
             for (ch in 0 until channels) {
                 val x = if (float) {
-                    Float.fromBits(readIntLe(inputBuffer, pos))
+                    val raw = Float.fromBits(readIntLe(inputBuffer, pos))
+                    if (raw.isFinite()) raw else 0f
                 } else {
                     readShortLe(inputBuffer, pos) / 32768f
                 }
@@ -143,7 +144,7 @@ class DialogueBoostProcessor : BaseAudioProcessor() {
             for (ch in 0 until channels) {
                 val y = frame[ch] * gain
                 if (float) {
-                    output.putFloat(y)
+                    output.putFloat(if (y.isFinite()) y else 0f)
                 } else {
                     // The path gains sum to one, but that holds for steady
                     // tones, not transients: the band-pass rings, and on a
@@ -151,7 +152,12 @@ class DialogueBoostProcessor : BaseAudioProcessor() {
                     // the first millisecond, before the compressor's 10 ms
                     // attack has caught up. Clamp rather than wrap, and
                     // symmetrically, so the two halves of a wave clip alike.
-                    output.putShort((y * 32768f).roundToInt().coerceIn(-32767, 32767).toShort())
+                    val sample = if (y.isFinite()) {
+                        (y * 32768f).roundToInt().coerceIn(-32767, 32767).toShort()
+                    } else {
+                        0
+                    }
+                    output.putShort(sample)
                 }
             }
         }
@@ -221,6 +227,7 @@ class DialogueBoostProcessor : BaseAudioProcessor() {
             val IDENTITY = Biquad(1f, 0f, 0f, 0f, 0f)
 
             fun highPass(f0: Double, sampleRate: Int): Biquad {
+                if (sampleRate <= 0 || f0 <= 0.0 || f0 >= sampleRate * 0.49) return IDENTITY
                 val w0 = 2 * PI * f0 / sampleRate
                 val cosW0 = cos(w0)
                 val alpha = sin(w0) / (2 * Q)
@@ -235,6 +242,7 @@ class DialogueBoostProcessor : BaseAudioProcessor() {
             }
 
             fun lowPass(f0: Double, sampleRate: Int): Biquad {
+                if (sampleRate <= 0 || f0 <= 0.0 || f0 >= sampleRate * 0.49) return IDENTITY
                 val w0 = 2 * PI * f0 / sampleRate
                 val cosW0 = cos(w0)
                 val alpha = sin(w0) / (2 * Q)

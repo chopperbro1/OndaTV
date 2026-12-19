@@ -71,6 +71,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -160,6 +163,20 @@ fun PlayerScreen(
     // must re-run this to give the dialog focus when it becomes visible again.
     LaunchedEffect(state.error, inPip) {
         if (state.error != null && !inPip) runCatching { errorFocusRequester.requestFocus() }
+    }
+
+    // Pause and save progress when the activity stops (Home pressed, TV slept,
+    // or PiP dismissed). Intentionally ON_STOP rather than ON_PAUSE so PiP
+    // continues playing while visible.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.pauseForBackground()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(Unit) {

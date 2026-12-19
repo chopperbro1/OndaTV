@@ -3,7 +3,10 @@ package com.ondatv.data.remote.xtream
 import com.ondatv.data.model.Playlist
 import com.ondatv.data.remote.CatalogException
 import com.ondatv.data.remote.Http
+import com.ondatv.data.remote.await
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.remote.xtream.LenientJson.readLenientList
+import com.ondatv.data.remote.xtream.LenientJson.readTopLevelList
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,22 +30,22 @@ class XtreamClient(
 
     suspend fun liveCategories(playlist: Playlist): List<XtCategory> =
         get(XtreamUrls.api(playlist, "get_live_categories")) { r ->
-            r.readLenientList { parseCategory(it) }
+            r.readTopLevelList { parseCategory(it) }
         }
 
     suspend fun liveStreams(playlist: Playlist, categoryId: String? = null): List<XtLiveStream> =
         get(categoryScoped(playlist, "get_live_streams", categoryId)) { r ->
-            r.readLenientList { parseLiveStream(it) }
+            r.readTopLevelList { parseLiveStream(it) }
         }
 
     suspend fun vodCategories(playlist: Playlist): List<XtCategory> =
         get(XtreamUrls.api(playlist, "get_vod_categories")) { r ->
-            r.readLenientList { parseCategory(it) }
+            r.readTopLevelList { parseCategory(it) }
         }
 
     suspend fun vodStreams(playlist: Playlist, categoryId: String? = null): List<XtVodStream> =
         get(categoryScoped(playlist, "get_vod_streams", categoryId)) { r ->
-            r.readLenientList { parseVodStream(it) }
+            r.readTopLevelList { parseVodStream(it) }
         }
 
     suspend fun vodInfo(playlist: Playlist, streamId: Int): XtVodInfo =
@@ -52,12 +55,12 @@ class XtreamClient(
 
     suspend fun seriesCategories(playlist: Playlist): List<XtCategory> =
         get(XtreamUrls.api(playlist, "get_series_categories")) { r ->
-            r.readLenientList { parseCategory(it) }
+            r.readTopLevelList { parseCategory(it) }
         }
 
     suspend fun series(playlist: Playlist, categoryId: String? = null): List<XtSeries> =
         get(categoryScoped(playlist, "get_series", categoryId)) { r ->
-            r.readLenientList { parseSeries(it) }
+            r.readTopLevelList { parseSeries(it) }
         }
 
     suspend fun seriesInfo(playlist: Playlist, seriesId: Int): XtSeriesInfoResponse =
@@ -94,7 +97,7 @@ class XtreamClient(
                     }
                     reader.endObject()
                 }
-                else -> listings = reader.readLenientList { parseEpgEntry(it) }
+                else -> listings = reader.readTopLevelList { parseEpgEntry(it) }
             }
             listings.orEmpty()
         }
@@ -116,9 +119,12 @@ class XtreamClient(
     private suspend fun <T> get(url: String, parse: (JsonReader) -> T): T =
         withContext(Dispatchers.IO) {
             val response = try {
-                client.newCall(Http.request(url)).execute()
+                client.newCall(Http.request(url)).await()
             } catch (e: IOException) {
-                throw CatalogException("Could not reach the server: ${e.message}", e)
+                throw CatalogException(
+                    "Could not reach the server: ${redactErrorText(e.message.orEmpty())}",
+                    e,
+                )
             }
 
             response.use {
@@ -137,8 +143,13 @@ class XtreamClient(
                     JsonReader.of(body.source())
                         .apply { isLenient = true }
                         .use { reader -> parse(reader) }
+                } catch (e: CatalogException) {
+                    throw e
                 } catch (e: IOException) {
-                    throw CatalogException("The transfer failed partway through: ${e.message}", e)
+                    throw CatalogException(
+                        "The transfer failed partway through: ${redactErrorText(e.message.orEmpty())}",
+                        e,
+                    )
                 } catch (e: Exception) {
                     throw CatalogException(
                         "The server's reply was not valid Xtream JSON. " +

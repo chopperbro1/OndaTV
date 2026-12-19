@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="onda.db" />
+    <exclude domain="database" path="onda.db-wal" />
+    <exclude domain="database" path="onda.db-shm" />
+    <exclude domain="file" path="datastore/settings.preferences_pb" />
+</full-backup-content>

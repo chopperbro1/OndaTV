@@ -7,18 +7,22 @@ import com.ondatv.data.model.PlaylistKind
 import com.ondatv.data.remote.pairing.PairingInfo
 import com.ondatv.data.remote.pairing.PairingServer
 import com.ondatv.data.remote.pairing.PairingSubmission
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.repo.MetadataRepository
 import com.ondatv.data.repo.PlaylistRepository
 import com.ondatv.data.repo.SyncManager
+import com.ondatv.data.repo.SyncState
 import com.ondatv.data.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class OnboardingUiState(
     val kind: PlaylistKind = PlaylistKind.XTREAM,
@@ -63,15 +67,51 @@ class OnboardingViewModel(
         }
     }
 
+    private val pairingLock = Any()
+    private var pairingDesired = false
+    private var pairingClosed = false
+
     /**
-     * Starts phone entry; called when the screen appears. It runs until this
-     * ViewModel is cleared, which is when the screen leaves the back stack.
+     * Starts phone entry while Onboarding is in the foreground. Safe to call
+     * repeatedly and off the main thread.
      */
     fun startPairing() {
-        viewModelScope.launch(Dispatchers.IO) { pairing.start() }
+        synchronized(pairingLock) {
+            if (pairingClosed) return
+            pairingDesired = true
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldStart = synchronized(pairingLock) {
+                pairingDesired && !pairingClosed
+            }
+            if (!shouldStart) return@launch
+            pairing.start()
+            val shouldStop = synchronized(pairingLock) {
+                !pairingDesired || pairingClosed
+            }
+            if (shouldStop) pairing.stop()
+        }
+    }
+
+    /**
+     * Stops phone entry when Onboarding leaves the foreground, invalidating the
+     * pairing code. Safe to call repeatedly.
+     */
+    fun stopPairing() {
+        synchronized(pairingLock) { pairingDesired = false }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldStop = synchronized(pairingLock) {
+                !pairingDesired || pairingClosed
+            }
+            if (shouldStop) pairing.stop()
+        }
     }
 
     override fun onCleared() {
+        synchronized(pairingLock) {
+            pairingDesired = false
+            pairingClosed = true
+        }
         pairing.stop()
     }
 
@@ -155,22 +195,54 @@ class OnboardingViewModel(
                 backupUrls = backups,
             )
 
+            var stored: Playlist? = null
             try {
-                val stored = playlists.create(draft)
-                storeKeys(tmdb = current.tmdbKey, tvdb = current.tvdbKey)
+                val created = playlists.create(draft)
+                stored = created
                 _state.update { it.copy(syncStep = "Loading catalogue") }
-                sync.sync(stored)
-                _state.update {
-                    it.copy(isSubmitting = false, createdPlaylistId = stored.id, syncStep = null)
+                when (val result = sync.sync(created)) {
+                    is SyncState.Failed -> {
+                        withContext(NonCancellable) {
+                            runCatching { playlists.delete(created.id) }
+                        }
+                        _state.update {
+                            it.copy(
+                                isSubmitting = false,
+                                syncStep = null,
+                                error = redactErrorText(result.message),
+                            )
+                        }
+                    }
+                    else -> {
+                        storeKeys(tmdb = current.tmdbKey, tvdb = current.tvdbKey)
+                        _state.update {
+                            it.copy(
+                                isSubmitting = false,
+                                createdPlaylistId = created.id,
+                                syncStep = null,
+                            )
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
+                stored?.let { created ->
+                    withContext(NonCancellable) {
+                        runCatching { playlists.delete(created.id) }
+                    }
+                }
                 throw e
             } catch (e: Exception) {
+                stored?.let { created ->
+                    withContext(NonCancellable) {
+                        runCatching { playlists.delete(created.id) }
+                    }
+                }
                 _state.update {
                     it.copy(
                         isSubmitting = false,
                         syncStep = null,
-                        error = e.message ?: "Something went wrong. Check the details and try again.",
+                        error = e.message?.let(::redactErrorText)
+                            ?: "Something went wrong. Check the details and try again.",
                     )
                 }
             }

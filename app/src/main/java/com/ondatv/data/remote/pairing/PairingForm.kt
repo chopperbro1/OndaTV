@@ -129,21 +129,31 @@ internal fun escapeHtml(value: String): String = buildString(value.length) {
 
 /**
  * The entry form. After a rejected submission it is rendered again with
- * [error] and the values already typed, so a mistyped code does not cost the
- * user the whole form.
+ * [error] and the non-secret values already typed, so a mistyped code does
+ * not cost the user the whole form while never echoing secrets back over HTTP.
  */
 internal fun pairingFormHtml(
     values: Map<String, String> = emptyMap(),
     error: String? = null,
 ): String {
-    fun input(name: String, label: String, attributes: String) = """
+    // Drop lines that carry credentials rather than echoing them back.
+    fun typedSafely(name: String): String = values[name]
+        ?.lines()?.filter { maskCredentials(it) == it }?.joinToString("\n").orEmpty()
+
+    fun input(name: String, label: String, value: String, attributes: String) = """
         <label for="$name">$label</label>
-        <input id="$name" name="$name" value="${escapeHtml(values[name].orEmpty())}"
+        <input id="$name" name="$name" value="${escapeHtml(value)}"
+          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" $attributes>
+    """
+    // Secret inputs are never echoed back in HTML `value="..."` attributes.
+    fun secretInput(name: String, label: String, attributes: String) = """
+        <label for="$name">$label</label>
+        <input id="$name" name="$name"
           autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" $attributes>
     """
     val errorHtml = error?.let { """<p class="error">${escapeHtml(it)}</p>""" }.orEmpty()
     // A leading newline straight after <textarea> is dropped by the browser.
-    val backups = "\n" + escapeHtml(values[PairingFields.BACKUPS].orEmpty())
+    val backups = "\n" + escapeHtml(typedSafely(PairingFields.BACKUPS))
 
     return page(
         """
@@ -151,24 +161,24 @@ internal fun pairingFormHtml(
         <p>Enter the code shown on your TV and your playlist details.</p>
         $errorHtml
         <form method="post" action="/submit">
-        ${input(PairingFields.CODE, "Code on the TV", """type="text" inputmode="numeric" maxlength="12" required""")}
+        ${input(PairingFields.CODE, "Code on the TV", values[PairingFields.CODE].orEmpty(), """type="text" inputmode="numeric" maxlength="12" required""")}
         <h2>Xtream Codes</h2>
-        ${input(PairingFields.SERVER_URL, "Server URL", """type="text" inputmode="url" placeholder="http://example.com:8080"""")}
-        ${input(PairingFields.USERNAME, "Username", """type="text"""")}
-        ${input(PairingFields.PASSWORD, "Password", """type="password"""")}
+        ${input(PairingFields.SERVER_URL, "Server URL", typedSafely(PairingFields.SERVER_URL), """type="text" inputmode="url" placeholder="http://example.com:8080"""")}
+        ${input(PairingFields.USERNAME, "Username", values[PairingFields.USERNAME].orEmpty(), """type="text"""")}
+        ${secretInput(PairingFields.PASSWORD, "Password", """type="password"""")}
         <h2>Or an M3U playlist</h2>
-        ${input(PairingFields.M3U_URL, "Playlist URL", """type="text" inputmode="url"""")}
+        ${secretInput(PairingFields.M3U_URL, "Playlist URL", """type="text" inputmode="url"""")}
         <p class="hint">If this is filled in, it is used instead of the Xtream login.</p>
         <h2>Optional</h2>
-        ${input(PairingFields.NAME, "Playlist name", """type="text"""")}
+        ${input(PairingFields.NAME, "Playlist name", values[PairingFields.NAME].orEmpty(), """type="text"""")}
         <label for="${PairingFields.BACKUPS}">Backup servers, one per line</label>
         <textarea id="${PairingFields.BACKUPS}" name="${PairingFields.BACKUPS}" rows="3"
           autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">$backups</textarea>
-        ${input(PairingFields.EPG_URL, "XMLTV guide URL", """type="text" inputmode="url"""")}
+        ${secretInput(PairingFields.EPG_URL, "XMLTV guide URL", """type="text" inputmode="url"""")}
         <h2>Descriptions and artwork (optional)</h2>
         <p class="hint">Both services issue keys free for personal use, and the app works without them.</p>
-        ${input(ConfigFields.TMDB_KEY, "TMDB API key (films)", """type="password"""")}
-        ${input(ConfigFields.TVDB_KEY, "TheTVDB API key (series)", """type="password"""")}
+        ${secretInput(ConfigFields.TMDB_KEY, "TMDB API key (films)", """type="password"""")}
+        ${secretInput(ConfigFields.TVDB_KEY, "TheTVDB API key (series)", """type="password"""")}
         <button type="submit">Send to TV</button>
         </form>
         """

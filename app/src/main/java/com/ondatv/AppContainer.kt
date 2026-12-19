@@ -11,6 +11,10 @@ import com.ondatv.data.repo.MetadataRepository
 import com.ondatv.data.repo.SyncManager
 import com.ondatv.data.settings.SettingsStore
 import com.ondatv.data.settings.resolveActivePlaylist
+import com.ondatv.ui.player.PlaybackHandoff
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 
 /**
@@ -31,6 +35,15 @@ class AppContainer(context: Context) {
     val playlists: PlaylistRepository by lazy { PlaylistRepository(database, xtream) }
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
     val metadata: MetadataRepository by lazy { MetadataRepository(database, settings) }
+
+    /**
+     * Process-wide scope for short persistence tasks (such as saving final
+     * watch progress on player exit) that must survive a ViewModel clearing.
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Carries the active playback request across navigation and Activity recreation. */
+    val playbackHandoff: PlaybackHandoff = PlaybackHandoff()
 
     /**
      * Refreshes the active playlist in the background when its stored guide is

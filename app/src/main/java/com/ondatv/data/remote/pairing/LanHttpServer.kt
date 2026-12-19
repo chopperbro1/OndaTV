@@ -27,6 +27,8 @@ internal class Request(
     val cookies: String = "",
     /** The IP address the request came from. */
     val remoteAddress: String = "",
+    /** Lowercased `Sec-Fetch-Site` header, or null if absent. */
+    val secFetchSite: String? = null,
 )
 
 internal class BadRequest(val status: String) : Exception()
@@ -75,18 +77,17 @@ internal class LanHttpServer(
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
     private var workers: ThreadPoolExecutor? = null
-    private var stopped = false
 
     /**
-     * Binds a free port and starts serving. Null, with nothing done, if already
-     * running, if the device has no LAN address, or after [stop]: a start still
-     * in flight when the screen closes must not leave a server behind.
+     * Binds a free port on the advertised LAN interface and starts serving.
+     * Null, with nothing done, if already running or if the device has no LAN
+     * address. May be called again after [stop] to resume on a fresh port.
      */
     fun start(): LanAddress? = synchronized(lock) {
-        if (stopped || serverSocket != null) return null
+        if (serverSocket != null) return null
         val host = findLanAddress() ?: return null
         val socket = try {
-            ServerSocket().apply { bind(InetSocketAddress("0.0.0.0", 0)) }
+            ServerSocket().apply { bind(InetSocketAddress(host, 0)) }
         } catch (_: IOException) {
             return null // No phone entry; the on-screen form still works.
         }
@@ -102,9 +103,8 @@ internal class LanHttpServer(
         LanAddress(host, socket.localPort)
     }
 
-    /** Stops serving for good. */
+    /** Stops serving and releases the socket and workers. Safe to call repeatedly. */
     fun stop(): Unit = synchronized(lock) {
-        stopped = true
         runCatching { serverSocket?.close() }
         serverSocket = null
         workers?.shutdownNow()
@@ -186,6 +186,7 @@ internal class LanHttpServer(
 
         var contentLength: String? = null
         var cookies = ""
+        var secFetchSite: String? = null
         while (true) {
             val header = readLine()
             if (header.isEmpty()) break
@@ -193,6 +194,7 @@ internal class LanHttpServer(
             when (header.substringBefore(':').trim().lowercase(Locale.ROOT)) {
                 "content-length" -> contentLength = value
                 "cookie" -> cookies = value
+                "sec-fetch-site" -> secFetchSite = value.lowercase(Locale.ROOT)
             }
         }
 
@@ -212,7 +214,14 @@ internal class LanHttpServer(
             }
             body = String(bytes, Charsets.UTF_8)
         }
-        return Request(method, requestLine[1].substringBefore('?'), body, cookies, remoteAddress)
+        return Request(
+            method = method,
+            path = requestLine[1].substringBefore('?'),
+            body = body,
+            cookies = cookies,
+            remoteAddress = remoteAddress,
+            secFetchSite = secFetchSite,
+        )
     }
 
     private companion object {

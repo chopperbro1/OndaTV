@@ -56,15 +56,16 @@ class PairingServer(
     )
 
     /**
-     * Starts serving. Does nothing if already running, if the device has no
-     * LAN address, or after [stop].
+     * Starts serving. Does nothing if already running or if the device has no
+     * LAN address. May be called again after [stop] to start on a fresh port
+     * with a new code.
      */
     fun start(): Unit = synchronized(lock) {
         val address = http.start() ?: return
         _info.value = PairingInfo(address.host, address.port, generatePairingCode())
     }
 
-    /** Stops serving for good. */
+    /** Stops serving and invalidates the current code. Safe to call repeatedly. */
     fun stop(): Unit = synchronized(lock) {
         _info.value = null
         _submission.value = null

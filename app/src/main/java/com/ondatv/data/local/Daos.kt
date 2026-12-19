@@ -399,6 +399,24 @@ interface EpisodeDao {
 
     @Query("DELETE FROM episodes WHERE playlistId = :playlistId")
     suspend fun clear(playlistId: Long)
+
+    /**
+     * Clears cached episodes for [playlistId] while preserving any episode row
+     * currently referenced by `watch_progress` (`episode:<playlistId>:<episodeId>`),
+     * so Continue Watching items remain playable after an Xtream sync.
+     */
+    @Query(
+        """
+        DELETE FROM episodes
+        WHERE playlistId = :playlistId
+          AND NOT EXISTS (
+              SELECT 1 FROM watch_progress
+              WHERE watch_progress.playlistId = :playlistId
+                AND watch_progress.mediaKey = 'episode:' || episodes.playlistId || ':' || episodes.episodeId
+          )
+        """
+    )
+    suspend fun clearExceptInProgress(playlistId: Long)
 }
 
 @Dao
@@ -487,6 +505,10 @@ interface EpgDao {
     /** Drops the playlist's guide rows with an id up to [maxId]; see [maxId]. */
     @Query("DELETE FROM epg_listings WHERE playlistId = :playlistId AND id <= :maxId")
     suspend fun deleteUpTo(playlistId: Long, maxId: Long)
+
+    /** Drops guide rows inserted after [baselineId] when an EPG import fails partway. */
+    @Query("DELETE FROM epg_listings WHERE playlistId = :playlistId AND id > :baselineId")
+    suspend fun deleteAfter(playlistId: Long, baselineId: Long)
 
     @Query("SELECT COUNT(*) FROM epg_listings WHERE playlistId = :playlistId")
     suspend fun count(playlistId: Long): Int

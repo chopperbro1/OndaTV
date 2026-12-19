@@ -138,6 +138,52 @@ class DialogueBoostTest {
         DialogueBoostProcessor().configure(AudioFormat(48_000, 2, C.ENCODING_PCM_24BIT))
     }
 
+    @Test
+    fun `low sample rates near or below low-pass cutoff stay stable and finite`() {
+        DialogueBoostFlag.enabled.set(true)
+        for (rate in listOf(8_000, 7_600, 4_000)) {
+            val frames = rate / 4
+            val samples = FloatArray(frames) { i -> (0.5 * sin(2 * PI * 400.0 * i / rate)).toFloat() }
+
+            val pFloat = DialogueBoostProcessor().apply {
+                configure(AudioFormat(rate, 1, C.ENCODING_PCM_FLOAT))
+                flush()
+            }
+            val floatOut = readFloat(process(pFloat, float32(samples)))
+            assertEquals(samples.size, floatOut.size)
+            assertTrue("non-finite float output at $rate Hz", floatOut.all { it.isFinite() })
+            assertTrue("diverged float output at $rate Hz", floatOut.all { abs(it) <= 2f })
+
+            val pInt = DialogueBoostProcessor().apply {
+                configure(AudioFormat(rate, 1, C.ENCODING_PCM_16BIT))
+                flush()
+            }
+            val intOut = readInt16(process(pInt, int16(samples, 1)))
+            assertEquals(samples.size, intOut.size)
+            assertTrue("clamped int output at $rate Hz", intOut.all { abs(it.toInt()) <= 32767 })
+        }
+    }
+
+    @Test
+    fun `non-finite float input samples do not poison filter state`() {
+        DialogueBoostFlag.enabled.set(true)
+        val p = processor(C.ENCODING_PCM_FLOAT, channels = 1)
+        val tail = sine(1000.0, 0.25, 2400)
+        val input = floatArrayOf(
+            Float.NaN,
+            Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY,
+            0f,
+        ) + tail
+
+        val out = readFloat(process(p, float32(input)))
+        assertEquals(input.size, out.size)
+        assertTrue("output contains non-finite values", out.all { it.isFinite() })
+        // Subsequent normal samples must still produce non-trivial audio.
+        val tailRms = rms(out, skip = 200)
+        assertTrue("expected normal audio after bad samples, got rms=$tailRms", tailRms > 0.05)
+    }
+
     // --- helpers ---
 
     private fun processor(encoding: Int, channels: Int): DialogueBoostProcessor =

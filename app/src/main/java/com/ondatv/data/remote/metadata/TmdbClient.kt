@@ -1,6 +1,7 @@
 package com.ondatv.data.remote.metadata
 
 import com.ondatv.data.remote.Http
+import com.ondatv.data.remote.await
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,7 +47,7 @@ class TmdbClient(
                 .url(url)
                 .header("Accept", "application/json")
                 .build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).await().use { response ->
                 if (response.code == 401) throw MetadataAuthException("TMDB rejected the API key.")
                 if (!response.isSuccessful) {
                     throw IOException("TMDB answered ${response.code}")

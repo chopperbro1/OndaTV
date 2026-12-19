@@ -61,10 +61,15 @@ class CatalogRepository(
         includeUntagged: Boolean,
         limit: Int,
         offset: Int,
-    ): List<LiveStream> =
+    ): List<LiveStream> = pageInCategoryChunks(
+        categoryIds = categoryIds,
+        limit = limit,
+        offset = offset,
+    ) { chunk, chunkLimit, chunkOffset ->
         db.liveStreams()
-            .pageInCategories(playlistId, categoryIds, language, includeUntagged, limit, offset)
+            .pageInCategories(playlistId, chunk, language, includeUntagged, chunkLimit, chunkOffset)
             .map { it.toModel() }
+    }
 
     suspend fun movies(
         playlistId: Long,
@@ -446,4 +451,65 @@ data class SearchResults(
 ) {
     val isEmpty: Boolean get() = live.isEmpty() && movies.isEmpty() && series.isEmpty()
     val total: Int get() = live.size + movies.size + series.size
+}
+
+/** Max bind parameters per SQLite `IN (...)` clause (safely under the 999 limit on API 23–29). */
+internal const val SQLITE_IN_CHUNK_SIZE: Int = 900
+
+/**
+ * Comparator matching SQLite's `ORDER BY num IS NULL, num, name`:
+ * non-null integer `num` ascending, nulls last, then `name` in UTF-8 unsigned
+ * byte order (matching SQLite's default BINARY collation).
+ *
+ * Caveat: custom SQLite collations or non-UTF-8 database encodings would differ
+ * from UTF-8 BINARY comparison.
+ */
+internal val LIVE_STREAM_SQLITE_ORDER: Comparator<LiveStream> = Comparator { a, b ->
+    val aNull = a.num == null
+    val bNull = b.num == null
+    if (aNull != bNull) return@Comparator if (aNull) 1 else -1
+    if (a.num != null && b.num != null) {
+        val byNum = a.num.compareTo(b.num)
+        if (byNum != 0) return@Comparator byNum
+    }
+    compareUtf8Binary(a.name, b.name)
+}
+
+internal fun compareUtf8Binary(a: String, b: String): Int {
+    val ab = a.toByteArray(Charsets.UTF_8)
+    val bb = b.toByteArray(Charsets.UTF_8)
+    val minLen = minOf(ab.size, bb.size)
+    for (i in 0 until minLen) {
+        val diff = (ab[i].toInt() and 0xff) - (bb[i].toInt() and 0xff)
+        if (diff != 0) return diff
+    }
+    return ab.size - bb.size
+}
+
+/**
+ * Fetches a paged slice of live streams across [categoryIds].
+ *
+ * Keeps a single SQL query for the normal `<= chunkSize` case, and falls back
+ * to chunked queries merged in [LIVE_STREAM_SQLITE_ORDER] when `categoryIds`
+ * exceeds SQLite's bind-parameter ceiling.
+ */
+internal suspend fun pageInCategoryChunks(
+    categoryIds: List<String>,
+    limit: Int,
+    offset: Int,
+    chunkSize: Int = SQLITE_IN_CHUNK_SIZE,
+    fetchChunk: suspend (chunk: List<String>, chunkLimit: Int, chunkOffset: Int) -> List<LiveStream>,
+): List<LiveStream> {
+    if (categoryIds.isEmpty() || limit <= 0) return emptyList()
+    val distinct = categoryIds.distinct()
+    if (distinct.size <= chunkSize) {
+        return fetchChunk(distinct, limit, offset)
+    }
+    val safeOffset = offset.coerceAtLeast(0)
+    val window = (safeOffset.toLong() + limit.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    return distinct.chunked(chunkSize)
+        .flatMap { chunk -> fetchChunk(chunk, window, 0) }
+        .sortedWith(LIVE_STREAM_SQLITE_ORDER)
+        .drop(safeOffset)
+        .take(limit)
 }

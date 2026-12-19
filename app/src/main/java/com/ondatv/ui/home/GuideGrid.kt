@@ -134,12 +134,18 @@ fun GuideGrid(
     val latestOnNavigate by rememberUpdatedState(onNavigate)
     val latestOnShiftWindow by rememberUpdatedState(onShiftWindow)
 
+    val listState = rememberLazyListState()
+
     // A restore target naming a channel that is no longer loaded resolves
     // to the section tab, exactly as a vanished grid tile does.
     val restoreStreamId = restoreTarget?.removePrefix("tile:live-")?.toIntOrNull()
     LaunchedEffect(restoreTarget, channels.size) {
         if (restoreStreamId != null && channels.isNotEmpty()) {
-            if (channels.any { it.streamId == restoreStreamId }) {
+            val index = channels.indexOfFirst { it.streamId == restoreStreamId }
+            if (index >= 0) {
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    listState.scrollToItem(index)
+                }
                 pendingFocus = restoreStreamId to null
                 pendingIsRestore = true
             } else {
@@ -182,7 +188,6 @@ fun GuideGrid(
         if (wasRestore) onRestored(ok)
     }
 
-    val listState = rememberLazyListState()
     LaunchedEffect(listState, channels.size) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisible ->

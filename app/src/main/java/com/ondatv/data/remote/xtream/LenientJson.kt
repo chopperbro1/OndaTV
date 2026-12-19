@@ -4,7 +4,9 @@
 // Xtream Codes player_api.php conventions.
 package com.ondatv.data.remote.xtream
 
+import com.ondatv.data.remote.CatalogException
 import com.squareup.moshi.JsonReader
+import java.io.EOFException
 
 /**
  * Coercing readers for Xtream Codes JSON.
@@ -136,6 +138,26 @@ internal object LenientJson {
 
         if (rows.isEmpty() && entries > 0) failure?.let { throw it }
         return rows
+    }
+
+    /**
+     * Reads a top-level list endpoint, rejecting non-collection replies such as
+     * HTML error pages, `"Unauthorized"`, or `false` that Moshi's lenient mode
+     * would otherwise tokenise as a scalar and skip as empty.
+     */
+    fun <T> JsonReader.readTopLevelList(parse: (JsonReader) -> T?): List<T> {
+        val token = try {
+            peek()
+        } catch (_: EOFException) {
+            throw CatalogException("The panel returned an unexpected reply.")
+        }
+        return when (token) {
+            JsonReader.Token.BEGIN_ARRAY,
+            JsonReader.Token.BEGIN_OBJECT,
+            JsonReader.Token.NULL,
+            -> readLenientList(parse)
+            else -> throw CatalogException("The panel returned an unexpected reply.")
+        }
     }
 
     /**

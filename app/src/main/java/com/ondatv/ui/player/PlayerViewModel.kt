@@ -8,13 +8,14 @@ import androidx.compose.runtime.setValue
 import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -30,6 +31,7 @@ import com.ondatv.data.repo.CatalogRepository
 import com.ondatv.data.repo.PlaybackKeys
 import com.ondatv.data.settings.DialogueBoostFlag
 import com.ondatv.data.settings.SettingsStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -112,6 +114,7 @@ internal fun favoriteKeyFor(mediaKey: String, seriesIdForEpisode: Int?): String?
 class PlayerViewModel(
     private val catalog: CatalogRepository,
     private val settings: SettingsStore,
+    private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -327,11 +330,19 @@ class PlayerViewModel(
         // the setting; changes after that reach the processor directly.
         DialogueBoostFlag.enabled.set(settings.currentDialogueBoost())
         val exo = ExoPlayer.Builder(context, dialogueBoostRenderers(context))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory(context)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory()))
             .setLoadControl(loadControl(request.isLive))
-            // Audio focus so playback ducks for system sounds and stops when
-            // another app takes over, which Google TV certification requires.
+            // Request media audio focus so playback ducks for system sounds and
+            // pauses when another app takes focus (Google TV requirement), and
+            // pause if headphones or Bluetooth audio disconnect.
             .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
             .build()
             .apply {
                 addListener(listener)
@@ -455,11 +466,9 @@ class PlayerViewModel(
      * bounce an `http://` stream request to an `https://` CDN, and Media3
      * blocks that by default.
      */
-    private fun dataSourceFactory(context: Context): DataSource.Factory {
-        val http = OkHttpDataSource.Factory(Http.media)
+    private fun dataSourceFactory(): DataSource.Factory =
+        OkHttpDataSource.Factory(Http.media)
             .setUserAgent(CATALOG_USER_AGENT)
-        return DefaultDataSource.Factory(context, http)
-    }
 
     /** Polls position for the scrubber and persists progress periodically. */
     private fun trackPosition() {
@@ -490,7 +499,7 @@ class PlayerViewModel(
                     // progress to lose if the box is unplugged.
                     if (sinceLastSave >= PROGRESS_SAVE_MS) {
                         sinceLastSave = 0
-                        saveProgress()
+                        persistProgress(snapshotProgress())
                     }
                 }
                 delay(POSITION_POLL_MS)
@@ -498,21 +507,55 @@ class PlayerViewModel(
         }
     }
 
-    private suspend fun saveProgress() {
-        val request = _state.value.request ?: return
-        val exo = player ?: return
-        if (request.kind == ContentKind.LIVE) return
-        val duration = exo.duration
-        if (duration <= 0) return
-        catalog.saveProgress(
-            mediaKey = request.mediaKey,
-            playlistId = request.playlistId,
-            positionMs = exo.currentPosition,
-            durationMs = duration,
-            title = request.title,
-            posterUrl = request.posterUrl,
-            kind = request.kind,
-        )
+    private class ProgressSnapshot(
+        val request: PlaybackRequest,
+        val positionMs: Long,
+        val durationMs: Long,
+    )
+
+    private fun snapshotProgress(): ProgressSnapshot? {
+        val current = _state.value
+        val request = current.request ?: return null
+        if (request.kind == ContentKind.LIVE) return null
+        val exo = player ?: return null
+        val duration = exo.duration.takeIf { it > 0 }
+            ?: current.durationMs.takeIf { it > 0 }
+            ?: return null
+        val stalled = current.isReconnecting || current.error != null
+        val position = if (!stalled && exo.currentPosition > 0) {
+            exo.currentPosition
+        } else {
+            lastGoodPositionMs
+        }
+        if (position <= 0L) return null
+        return ProgressSnapshot(request, position, duration)
+    }
+
+    private fun persistProgress(snapshot: ProgressSnapshot?) {
+        if (snapshot == null) return
+        appScope.launch {
+            runCatching {
+                catalog.saveProgress(
+                    mediaKey = snapshot.request.mediaKey,
+                    playlistId = snapshot.request.playlistId,
+                    positionMs = snapshot.positionMs,
+                    durationMs = snapshot.durationMs,
+                    title = snapshot.request.title,
+                    posterUrl = snapshot.request.posterUrl,
+                    kind = snapshot.request.kind,
+                )
+            }
+        }
+    }
+
+    /**
+     * Pauses playback and saves progress when the activity enters the
+     * background or a PiP window is dismissed (`Lifecycle.Event.ON_STOP`).
+     */
+    fun pauseForBackground() {
+        val snapshot = snapshotProgress()
+        player?.pause()
+        persistProgress(snapshot)
     }
 
     fun togglePlayPause() {
@@ -566,12 +609,11 @@ class PlayerViewModel(
         exo.playWhenReady = true
     }
 
-    /** Persists the final position, then tears the player down. */
+    /** Synchronously snapshots progress, tears the player down, and persists on [appScope]. */
     fun stop() {
-        viewModelScope.launch {
-            runCatching { saveProgress() }
-            release()
-        }
+        val snapshot = snapshotProgress()
+        release()
+        persistProgress(snapshot)
     }
 
     private fun release() {

@@ -1,10 +1,17 @@
 package com.ondatv.data.remote
 
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
+import okhttp3.Response
 
 /**
  * The User-Agent catalogue requests go out with.
@@ -87,20 +94,51 @@ object Http {
             .build()
     }
 
-    fun request(url: String): Request = Request.Builder()
-        .url(url)
-        .header("User-Agent", CATALOG_USER_AGENT)
-        .header("Accept", "application/json, text/plain, */*")
-        // Accept-Encoding is deliberately NOT set here. OkHttp adds
-        // `gzip` itself and transparently decompresses the response, but
-        // only when the request carries no Accept-Encoding of its own
-        // (BridgeInterceptor sets `transparentGzip` only in that case, and
-        // skips the GzipSource wrap otherwise). Setting the header by hand
-        // therefore keeps the compression and loses the decompression: the
-        // body arrives as raw gzip, the lenient JSON reader sees the magic
-        // bytes as an unquoted string rather than an object, and the panel
-        // looks like it answered with something that is not Xtream JSON.
-        .build()
+    fun request(url: String): Request = try {
+        Request.Builder()
+            .url(url)
+            .header("User-Agent", CATALOG_USER_AGENT)
+            .header("Accept", "application/json, text/plain, */*")
+            // Accept-Encoding is deliberately NOT set here. OkHttp adds
+            // `gzip` itself and transparently decompresses the response, but
+            // only when the request carries no Accept-Encoding of its own
+            // (BridgeInterceptor sets `transparentGzip` only in that case, and
+            // skips the GzipSource wrap otherwise). Setting the header by hand
+            // therefore keeps the compression and loses the decompression: the
+            // body arrives as raw gzip, the lenient JSON reader sees the magic
+            // bytes as an unquoted string rather than an object, and the panel
+            // looks like it answered with something that is not Xtream JSON.
+            .build()
+    } catch (_: IllegalArgumentException) {
+        throw CatalogException("The address is not a valid URL.")
+    }
+}
+
+/**
+ * Runs [this] asynchronously through OkHttp's [Dispatcher] so per-host limits
+ * apply, and cancels the underlying call if the suspending coroutine is
+ * cancelled.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation {
+        runCatching { cancel() }
+    }
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+            if (cont.isActive) {
+                cont.resume(response) { _, _, _ -> response.close() }
+            } else {
+                response.close()
+            }
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+            if (!cont.isCancelled) {
+                cont.resumeWithException(e)
+            }
+        }
+    })
 }
 
 /** A failure that should be shown to the user rather than only logged. */

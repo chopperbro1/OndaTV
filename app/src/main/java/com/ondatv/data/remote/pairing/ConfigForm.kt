@@ -2,6 +2,8 @@ package com.ondatv.data.remote.pairing
 
 import com.ondatv.data.model.Playlist
 import com.ondatv.data.model.PlaylistKind
+import com.ondatv.data.remote.CREDENTIAL_MASK
+import com.ondatv.data.remote.redactUrlCredentials
 import java.security.SecureRandom
 import java.text.DateFormat
 import java.util.Date
@@ -16,6 +18,7 @@ internal object ConfigFields {
     const val ID = "id"
     const val KIND = "kind"
     const val CONFIRM = "confirm"
+    const val CSRF = "csrf"
     const val TMDB_KEY = "tmdbKey"
     const val TVDB_KEY = "tvdbKey"
     const val CLEAR_TMDB = "clearTmdb"
@@ -57,21 +60,10 @@ internal fun sessionTokenFrom(cookies: String): String? =
 
 // MARK: - Credential masking
 
-private const val MASK = "••••"
+private const val MASK = CREDENTIAL_MASK
 
-/**
- * Masks credential values in a URL.
- *
- * The query part is the same small regex as `redactCredentials` in Settings,
- * duplicated on purpose: the data layer must not import the UI. `user:pass@`
- * is masked as well, because this page goes over the network.
- */
-internal fun maskCredentials(url: String): String =
-    url.replace(CREDENTIAL_PARAM) { it.groupValues[1] + "=" + MASK }
-        .replace(USER_INFO) { it.groupValues[1] + MASK + "@" }
-
-private val CREDENTIAL_PARAM = Regex("""(?i)\b(password|pass|pwd|token)=[^&#\s]*""")
-private val USER_INFO = Regex("""(://)[^/?#\s]*@""")
+/** Masks credential values in a URL using the shared data-layer helper. */
+internal fun maskCredentials(url: String): String = redactUrlCredentials(url)
 
 /**
  * Undoes [maskCredentials] for addresses that were shown masked and came back
@@ -225,7 +217,9 @@ internal fun configPageHtml(
     error: String? = null,
     rejected: RejectedForm? = null,
     activeId: Long? = null,
+    csrfToken: String = "",
 ): String {
+    val csrfInput = """<input type="hidden" name="${ConfigFields.CSRF}" value="${escapeHtml(csrfToken)}">"""
     val list = if (playlists.isEmpty()) {
         "<p>No playlists yet.</p>"
     } else {
@@ -234,6 +228,7 @@ internal fun configPageHtml(
                 playlist,
                 isActive = playlist.id == activeId,
                 typed = rejected?.takeIf { it.playlistId == playlist.id }?.fields,
+                csrfInput = csrfInput,
             )
         }
     }
@@ -245,6 +240,7 @@ internal fun configPageHtml(
         ${errorHtml(error)}
         <h2>Descriptions keys</h2>
         <form method="post" action="/keys">
+        $csrfInput
         ${keyHtml("TMDB API key (films)", ConfigFields.TMDB_KEY, ConfigFields.CLEAR_TMDB, keys.tmdb)}
         ${keyHtml("TheTVDB API key (series)", ConfigFields.TVDB_KEY, ConfigFields.CLEAR_TVDB, keys.tvdb)}
         <button type="submit">Save keys</button>
@@ -253,6 +249,7 @@ internal fun configPageHtml(
         $list
         <h2>Add a playlist</h2>
         <form method="post" action="/playlists/add">
+        $csrfInput
         ${playlistFieldsHtml(prefix = "add", existing = null, typed = added)}
         <button type="submit">Add playlist</button>
         </form>
@@ -280,7 +277,12 @@ private fun keyHtml(label: String, name: String, clearName: String, saved: Boole
     <label><input type="checkbox" name="$clearName" value="1">Clear saved key</label>
 """
 
-private fun playlistHtml(playlist: Playlist, isActive: Boolean, typed: Map<String, String>?): String {
+private fun playlistHtml(
+    playlist: Playlist,
+    isActive: Boolean,
+    typed: Map<String, String>?,
+    csrfInput: String,
+): String {
     val source = if (playlist.isXtream) playlist.normalizedServerUrl else playlist.m3uUrl
     val synced = playlist.lastSyncedAt
         ?.let { DateFormat.getDateTimeInstance().format(Date(it)) }
@@ -291,6 +293,7 @@ private fun playlistHtml(playlist: Playlist, isActive: Boolean, typed: Map<Strin
     } else {
         """
     <form method="post" action="/playlists/activate">
+    $csrfInput
     $id
     <button type="submit">Make this the opening playlist</button>
     </form>
@@ -307,6 +310,7 @@ private fun playlistHtml(playlist: Playlist, isActive: Boolean, typed: Map<Strin
     <details${if (typed != null) " open" else ""}>
     <summary>Edit</summary>
     <form method="post" action="/playlists/edit">
+    $csrfInput
     $id
     ${playlistFieldsHtml(prefix = "edit${playlist.id}", existing = playlist, typed = typed)}
     <button type="submit">Save changes</button>
@@ -315,6 +319,7 @@ private fun playlistHtml(playlist: Playlist, isActive: Boolean, typed: Map<Strin
     <details>
     <summary>Delete</summary>
     <form method="post" action="/playlists/delete">
+    $csrfInput
     $id
     <label><input type="checkbox" name="${ConfigFields.CONFIRM}" value="1" required>Delete this playlist and its catalogue</label>
     <button type="submit" class="danger">Delete playlist</button>

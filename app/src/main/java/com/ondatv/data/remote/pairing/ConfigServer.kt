@@ -150,8 +150,10 @@ internal class ConfigServer(
     /** The address and current code, or null while there is nothing to connect to. */
     val info: StateFlow<PairingInfo?> = _info.asStateFlow()
 
+    private class Session(val token: String, val csrfToken: String)
+
     private val lock = Any()
-    private val sessions = mutableListOf<String>()
+    private val sessions = mutableListOf<Session>()
     private val unlockGuard = UnlockGuard()
     private val http = LanHttpServer(
         name = "config",
@@ -162,15 +164,16 @@ internal class ConfigServer(
     )
 
     /**
-     * Starts serving. Does nothing if already running, if the device has no
-     * LAN address, or after [stop].
+     * Starts serving. Does nothing if already running or if the device has no
+     * LAN address. May be called again after [stop] to start on a fresh port
+     * with a new code.
      */
     fun start(): Unit = synchronized(lock) {
         val address = http.start() ?: return
         _info.value = PairingInfo(address.host, address.port, generatePairingCode())
     }
 
-    /** Stops serving for good, ending every session. */
+    /** Stops serving, invalidating the code and ending every session. Safe to call repeatedly. */
     fun stop(): Unit = synchronized(lock) {
         _info.value = null
         sessions.clear()
@@ -178,60 +181,97 @@ internal class ConfigServer(
     }
 
     private fun respond(request: Request): Response {
-        val unlocked = hasSession(request)
-        val post: ((Map<String, String>) -> Response)? = when (request.path) {
+        val session = sessionFor(request)
+        val post: ((Session, Map<String, String>) -> Response)? = when (request.path) {
             "/" -> null
-            "/unlock" -> { fields -> unlock(request, fields) }
+            "/unlock" -> null
             "/keys" -> ::saveKeys
             "/playlists/add" -> ::add
             "/playlists/edit" -> ::edit
             "/playlists/delete" -> ::delete
             "/playlists/activate" -> ::activate
-            else -> return Response("404 Not Found", homePage(unlocked))
+            else -> return Response("404 Not Found", homePage(session))
         }
-        if (post == null) {
+        if (request.path == "/") {
             return if (request.method == "GET") {
-                Response("200 OK", homePage(unlocked))
+                Response("200 OK", homePage(session))
             } else {
-                Response("405 Method Not Allowed", homePage(unlocked), "Allow: GET")
+                Response("405 Method Not Allowed", homePage(session), "Allow: GET")
             }
         }
         if (request.method != "POST") {
-            return Response("405 Method Not Allowed", homePage(unlocked), "Allow: POST")
+            return Response("405 Method Not Allowed", homePage(session), "Allow: POST")
         }
-        // Reloading the page that /unlock returned sends the used code again.
-        // A browser that is already in should not be thrown out for that.
-        if (request.path == "/unlock" && unlocked) return Response("200 OK", homePage(true))
-        if (request.path != "/unlock" && !unlocked) {
+        if (request.path == "/unlock") {
+            // Reloading the page that /unlock returned sends the used code again.
+            // A browser that is already in should not be thrown out for that.
+            if (session != null) return Response("200 OK", homePage(session))
+            val fields = parseFields(request.body)
+            return unlock(request, fields)
+        }
+        if (session == null) {
             return Response("403 Forbidden", unlockPageHtml("Enter the code shown on the TV first."))
         }
-        val fields = try {
-            parseFormBody(request.body)
-        } catch (_: IllegalArgumentException) {
-            throw BadRequest("400 Bad Request")
+        // Reject cross-site mutating requests when the browser advertises origin context.
+        val fetchSite = request.secFetchSite
+        if (fetchSite != null && fetchSite != "same-origin" && fetchSite != "none") {
+            return Response(
+                "403 Forbidden",
+                configPage(session, "Cross-site requests are not allowed."),
+            )
         }
-        return post(fields)
+        val fields = parseFields(request.body)
+        val submittedCsrf = fields[ConfigFields.CSRF].orEmpty()
+        if (submittedCsrf.isEmpty() ||
+            !MessageDigest.isEqual(submittedCsrf.toByteArray(), session.csrfToken.toByteArray())
+        ) {
+            return Response(
+                "403 Forbidden",
+                configPage(session, "Your session could not be verified. Reload the page and try again."),
+            )
+        }
+        return post!!(session, fields)
     }
 
-    private fun hasSession(request: Request): Boolean {
-        val token = sessionTokenFrom(request.cookies)?.toByteArray() ?: return false
+    private fun parseFields(body: String): Map<String, String> = try {
+        parseFormBody(body)
+    } catch (_: IllegalArgumentException) {
+        throw BadRequest("400 Bad Request")
+    }
+
+    private fun sessionFor(request: Request): Session? {
+        val token = sessionTokenFrom(request.cookies)?.toByteArray() ?: return null
         return synchronized(lock) {
-            sessions.any { MessageDigest.isEqual(it.toByteArray(), token) }
+            sessions.firstOrNull { MessageDigest.isEqual(it.token.toByteArray(), token) }
         }
     }
 
-    private fun homePage(unlocked: Boolean): String =
-        if (unlocked) configPage() else unlockPageHtml()
+    private fun homePage(session: Session?): String =
+        if (session != null) configPage(session) else unlockPageHtml()
 
-    private fun configPage(error: String? = null, rejected: RejectedForm? = null): String =
+    private fun configPage(
+        session: Session,
+        error: String? = null,
+        rejected: RejectedForm? = null,
+    ): String =
         runBlocking {
             val playlists = handler.playlists()
             val active = resolveActivePlaylist(handler.activePlaylistId(), playlists)
-            configPageHtml(playlists, handler.savedKeys(), error, rejected, activeId = active?.id)
+            configPageHtml(
+                playlists,
+                handler.savedKeys(),
+                error,
+                rejected,
+                activeId = active?.id,
+                csrfToken = session.csrfToken,
+            )
         }
 
     private fun unlock(request: Request, fields: Map<String, String>): Response {
-        val token = generateSessionToken()
+        val session = Session(
+            token = generateSessionToken(),
+            csrfToken = generateSessionToken(),
+        )
         // Checked, counted and replaced under one lock, so that two phones
         // sending the same code at once cannot both get in, nor two guessers
         // share one failure.
@@ -241,7 +281,7 @@ internal class ConfigServer(
             when (unlockGuard.attempt(request.remoteAddress, matches, clock())) {
                 UnlockGuard.Verdict.ACCEPTED -> {
                     _info.value = current.copy(code = generatePairingCode())
-                    sessions += token
+                    sessions += session
                 }
                 UnlockGuard.Verdict.WRONG -> return wrongCode()
                 UnlockGuard.Verdict.LOCKOUT_STARTED -> {
@@ -251,7 +291,7 @@ internal class ConfigServer(
                 UnlockGuard.Verdict.LOCKED_OUT -> return lockedOut()
             }
         }
-        return Response("200 OK", configPage(), sessionCookieHeader(token))
+        return Response("200 OK", configPage(session), sessionCookieHeader(session.token))
     }
 
     private fun wrongCode() =
@@ -263,46 +303,46 @@ internal class ConfigServer(
         unlockPageHtml(UnlockGuard.LOCKED_OUT_MESSAGE),
     )
 
-    private fun saveKeys(fields: Map<String, String>): Response {
+    private fun saveKeys(session: Session, fields: Map<String, String>): Response {
         val tmdb = keyDecision(
             fields[ConfigFields.TMDB_KEY].orEmpty(), ConfigFields.CLEAR_TMDB in fields,
         )
         val tvdb = keyDecision(
             fields[ConfigFields.TVDB_KEY].orEmpty(), ConfigFields.CLEAR_TVDB in fields,
         )
-        return attempt(rejected = null) {
+        return attempt(session, rejected = null) {
             handler.applyKeys(tmdb, tvdb)
             success("Keys saved", "Descriptions are fetched as titles are opened.")
         }
     }
 
-    private fun add(fields: Map<String, String>): Response {
+    private fun add(session: Session, fields: Map<String, String>): Response {
         val rejected = RejectedForm(playlistId = null, fields)
         return when (val form = playlistToAdd(fields)) {
-            is PlaylistForm.Invalid -> refuse(form.message, rejected)
-            is PlaylistForm.Valid -> attempt(rejected) {
+            is PlaylistForm.Invalid -> refuse(session, form.message, rejected)
+            is PlaylistForm.Valid -> attempt(session, rejected) {
                 val load = handler.addPlaylist(form.playlist)
                 success("Playlist added", "\"${form.playlist.name}\" was added. ${describe(load)}")
             }
         }
     }
 
-    private fun edit(fields: Map<String, String>): Response {
-        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
+    private fun edit(session: Session, fields: Map<String, String>): Response {
+        val existing = existingPlaylist(fields) ?: return refuse(session, PLAYLIST_GONE)
         val rejected = RejectedForm(existing.id, fields)
         return when (val form = playlistToUpdate(existing, fields)) {
-            is PlaylistForm.Invalid -> refuse(form.message, rejected)
-            is PlaylistForm.Valid -> attempt(rejected) {
+            is PlaylistForm.Invalid -> refuse(session, form.message, rejected)
+            is PlaylistForm.Valid -> attempt(session, rejected) {
                 val load = handler.updatePlaylist(form.playlist)
                 success("Changes saved", "\"${form.playlist.name}\" was updated. ${describe(load)}")
             }
         }
     }
 
-    private fun delete(fields: Map<String, String>): Response {
-        deleteRefusal(fields)?.let { return refuse(it) }
-        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
-        return attempt(rejected = null) {
+    private fun delete(session: Session, fields: Map<String, String>): Response {
+        deleteRefusal(fields)?.let { return refuse(session, it) }
+        val existing = existingPlaylist(fields) ?: return refuse(session, PLAYLIST_GONE)
+        return attempt(session, rejected = null) {
             handler.deletePlaylist(existing.id)
             Response(
                 "200 OK",
@@ -312,9 +352,9 @@ internal class ConfigServer(
         }
     }
 
-    private fun activate(fields: Map<String, String>): Response {
-        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
-        return attempt(rejected = null) {
+    private fun activate(session: Session, fields: Map<String, String>): Response {
+        val existing = existingPlaylist(fields) ?: return refuse(session, PLAYLIST_GONE)
+        return attempt(session, rejected = null) {
             handler.activatePlaylist(existing.id)
             success(
                 "Opening playlist changed",
@@ -332,11 +372,15 @@ internal class ConfigServer(
     private fun success(title: String, message: String) =
         Response("200 OK", configSuccessHtml(title, message))
 
-    private fun refuse(message: String, rejected: RejectedForm? = null) =
-        Response("422 Unprocessable Entity", configPage(message, rejected))
+    private fun refuse(session: Session, message: String, rejected: RejectedForm? = null) =
+        Response("422 Unprocessable Entity", configPage(session, message, rejected))
 
     /** Runs a change, turning a failure into the page with an explanation. */
-    private fun attempt(rejected: RejectedForm?, change: suspend () -> Response): Response =
+    private fun attempt(
+        session: Session,
+        rejected: RejectedForm?,
+        change: suspend () -> Response,
+    ): Response =
         try {
             runBlocking { change() }
         } catch (e: CancellationException) {
@@ -347,7 +391,7 @@ internal class ConfigServer(
             // Only messages written for the user, and those masked: others,
             // such as a URL parser's, can quote a submitted address.
             val message = (e as? CatalogException)?.message?.let(::maskCredentials)
-            refuse(message ?: "Something went wrong. Check the details and try again.", rejected)
+            refuse(session, message ?: "Something went wrong. Check the details and try again.", rejected)
         }
 
     private fun describe(load: CatalogueLoad): String = when (load) {

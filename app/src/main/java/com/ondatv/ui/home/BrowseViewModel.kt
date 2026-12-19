@@ -8,6 +8,7 @@ import com.ondatv.data.model.EpgListing
 import com.ondatv.data.model.LiveStream
 import com.ondatv.data.model.Movie
 import com.ondatv.data.model.Playlist
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.model.Series
 import com.ondatv.data.model.WatchProgress
 import com.ondatv.data.repo.CatalogRepository
@@ -471,7 +472,7 @@ class BrowseViewModel(
                     it.copy(
                         isLoading = false,
                         isLoadingMore = false,
-                        error = e.message ?: "Could not load this section.",
+                        error = e.message?.let(::redactErrorText) ?: "Could not load this section.",
                     )
                 }
             }

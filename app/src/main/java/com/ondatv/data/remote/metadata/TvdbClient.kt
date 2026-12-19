@@ -1,6 +1,7 @@
 package com.ondatv.data.remote.metadata
 
 import com.ondatv.data.remote.Http
+import com.ondatv.data.remote.await
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -74,7 +75,7 @@ class TvdbClient(
             .post(payload.toRequestBody(JSON))
             .build()
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).await().use { response ->
             if (response.code == 401 || response.code == 403) {
                 throw MetadataAuthException(
                     "TheTVDB rejected the API key. A v4 subscriber key is " +
@@ -123,7 +124,7 @@ class TvdbClient(
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $token")
                 .build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).await().use { response ->
                 if (response.code == 401) throw TokenExpired()
                 if (!response.isSuccessful) throw IOException("TheTVDB answered ${response.code}")
                 val body = response.body ?: return@use null

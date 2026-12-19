@@ -7,6 +7,8 @@ import com.ondatv.data.model.Playlist
 import com.ondatv.data.model.PlaylistKind
 import com.ondatv.data.remote.CatalogException
 import com.ondatv.data.remote.Http
+import com.ondatv.data.remote.await
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.remote.xtream.XtreamClient
 import com.ondatv.data.remote.xtream.XtreamUrls
 import java.io.IOException
@@ -180,16 +182,20 @@ class PlaylistRepository(
      * still, but many providers answer it with a 405.
      */
     private suspend fun probeM3u(url: String) = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", com.ondatv.data.remote.CATALOG_USER_AGENT)
-            .header("Range", "bytes=0-2047")
-            .build()
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", com.ondatv.data.remote.CATALOG_USER_AGENT)
+                .header("Range", "bytes=0-2047")
+                .build()
+        } catch (_: IllegalArgumentException) {
+            throw CatalogException("The address is not a valid URL.")
+        }
 
         val response = try {
-            Http.catalog.newCall(request).execute()
+            Http.catalog.newCall(request).await()
         } catch (e: IOException) {
-            throw CatalogException("Could not reach that URL: ${e.message}", e)
+            throw CatalogException("Could not reach that URL: ${redactErrorText(e.message.orEmpty())}", e)
         }
 
         response.use { res ->

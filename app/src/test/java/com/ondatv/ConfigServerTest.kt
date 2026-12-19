@@ -9,10 +9,12 @@ import com.ondatv.data.remote.pairing.ConfigServer
 import com.ondatv.data.remote.pairing.PairingServer
 import com.ondatv.data.remote.pairing.SavedKeys
 import com.ondatv.data.remote.pairing.UnlockGuard
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,34 +43,73 @@ class ConfigServerTest {
     @After
     fun tearDown() = server.stop()
 
-    private class Reply(val status: Int, val body: String, val cookie: String?)
+    private val httpClient = OkHttpClient()
 
-    private fun send(port: Int, path: String, form: String? = null, cookie: String? = null): Reply {
-        val connection = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
-        cookie?.let { connection.setRequestProperty("Cookie", it) }
+    private class Reply(val status: Int, val body: String, val cookie: String?)
+    private class SessionHandle(val cookie: String, val csrf: String)
+
+    private fun send(
+        host: String,
+        port: Int,
+        path: String,
+        form: String? = null,
+        cookie: String? = null,
+        secFetchSite: String? = null,
+    ): Reply {
+        // OkHttp rather than HttpURLConnection: JDK 17's HttpURLConnection
+        // silently strips `Sec-*` headers before they reach the wire.
+        val reqBuilder = Request.Builder().url("http://$host:$port$path")
+        cookie?.let { reqBuilder.header("Cookie", it) }
+        secFetchSite?.let { reqBuilder.header("Sec-Fetch-Site", it) }
         if (form != null) {
-            connection.doOutput = true
-            connection.outputStream.use { it.write(form.toByteArray()) }
+            reqBuilder.post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
         }
-        val status = connection.responseCode
-        val stream = if (status < 400) connection.inputStream else connection.errorStream
-        assertEquals("no-store", connection.getHeaderField("Cache-Control"))
-        return Reply(
-            status,
-            stream.use { it.readBytes().toString(Charsets.UTF_8) },
-            connection.getHeaderField("Set-Cookie")?.substringBefore(';'),
-        )
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            assertEquals("no-store", response.header("Cache-Control"))
+            return Reply(
+                response.code,
+                response.body?.string().orEmpty(),
+                response.header("Set-Cookie")?.substringBefore(';'),
+            )
+        }
     }
 
-    private fun send(path: String, form: String? = null, cookie: String? = null) =
-        send(server.info.value!!.port, path, form, cookie)
+    private fun send(
+        path: String,
+        form: String? = null,
+        cookie: String? = null,
+        secFetchSite: String? = null,
+    ): Reply {
+        val info = server.info.value!!
+        return send(info.host, info.port, path, form, cookie, secFetchSite)
+    }
+
+    private fun sendAuthed(
+        path: String,
+        form: String,
+        session: SessionHandle,
+        secFetchSite: String? = null,
+    ): Reply {
+        val body = if (form.isEmpty()) "csrf=${session.csrf}" else "$form&csrf=${session.csrf}"
+        return send(path, body, session.cookie, secFetchSite)
+    }
+
+    private fun extractCsrf(html: String): String {
+        val match = Regex("""name="csrf" value="([^"]+)"""").find(html)
+        assertNotNull("Expected hidden csrf input in rendered page", match)
+        return match!!.groupValues[1]
+    }
 
     private fun start() {
         server.start()
         assumeTrue("no LAN address", server.info.value != null)
     }
 
-    private fun unlock(): String = send("/unlock", "code=${server.info.value!!.code}").cookie!!
+    private fun unlock(): SessionHandle {
+        val reply = send("/unlock", "code=${server.info.value!!.code}")
+        assertEquals(200, reply.status)
+        return SessionHandle(reply.cookie!!, extractCsrf(reply.body))
+    }
 
     @Test
     fun `nothing is shown or changed without a session`() {
@@ -85,6 +126,36 @@ class ConfigServerTest {
             }
         }
         assertTrue(handler.calls.isEmpty())
+    }
+
+    @Test
+    fun `mutating posts reject missing or wrong csrf token and cross-site Sec-Fetch-Site`() {
+        start()
+        val session = unlock()
+        val endpoints = listOf(
+            "/keys" to "tmdbKey=abc",
+            "/playlists/add" to "kind=XTREAM&serverUrl=http%3A%2F%2Fh&username=u&password=p",
+            "/playlists/edit" to "id=1&kind=XTREAM&name=New",
+            "/playlists/delete" to "id=1&confirm=1",
+            "/playlists/activate" to "id=1",
+        )
+        for ((path, form) in endpoints) {
+            assertEquals("missing csrf on $path", 403, send(path, form, session.cookie).status)
+            assertEquals("wrong csrf on $path", 403, send(path, "$form&csrf=wrong", session.cookie).status)
+            assertEquals(
+                "cross-site on $path",
+                403,
+                sendAuthed(path, form, session, secFetchSite = "cross-site").status,
+            )
+            assertEquals(
+                "same-site on $path",
+                403,
+                sendAuthed(path, form, session, secFetchSite = "same-site").status,
+            )
+        }
+        assertTrue(handler.calls.isEmpty())
+        assertEquals(200, sendAuthed("/keys", "tmdbKey=ok", session, secFetchSite = "same-origin").status)
+        assertEquals(200, sendAuthed("/keys", "tmdbKey=ok2", session, secFetchSite = "none").status)
     }
 
     @Test
@@ -142,7 +213,7 @@ class ConfigServerTest {
     @Test
     fun `keys reach the app as decisions`() {
         start()
-        val reply = send("/keys", "tmdbKey=+abc+&tvdbKey=x&clearTvdb=1", unlock())
+        val reply = sendAuthed("/keys", "tmdbKey=+abc+&tvdbKey=x&clearTvdb=1", unlock())
         assertEquals(200, reply.status)
         assertEquals(listOf("keys abc/"), handler.calls)
         assertFalse(reply.body.contains("abc"))
@@ -151,15 +222,16 @@ class ConfigServerTest {
     @Test
     fun `a refusal by the provider is explained without the submitted secrets`() {
         start()
+        val session = unlock()
         val form = "kind=XTREAM&name=Typed&serverUrl=http%3A%2F%2Fh&username=u&password=typed-secret"
         handler.failure = CatalogException("Refused http://h/?password=typed-secret")
-        val refused = send("/playlists/add", form, unlock())
+        val refused = sendAuthed("/playlists/add", form, session)
         assertEquals(422, refused.status)
         assertTrue(refused.body.contains("Refused"))
         assertFalse(refused.body.contains("typed-secret"))
 
         handler.failure = IllegalArgumentException("Invalid URL host: typed-secret")
-        val broken = send("/playlists/add", form, unlock())
+        val broken = sendAuthed("/playlists/add", form, session)
         assertEquals(422, broken.status)
         assertFalse(broken.body.contains("typed-secret"))
     }
@@ -167,21 +239,22 @@ class ConfigServerTest {
     @Test
     fun `an edit is merged onto the stored playlist`() {
         start()
-        assertEquals(200, send("/playlists/edit", "id=1&kind=XTREAM&name=New", unlock()).status)
+        val session = unlock()
+        assertEquals(200, sendAuthed("/playlists/edit", "id=1&kind=XTREAM&name=New", session).status)
         assertEquals(listOf("update New/stored-pw"), handler.calls)
-        assertEquals(422, send("/playlists/edit", "id=99&kind=XTREAM", unlock()).status)
+        assertEquals(422, sendAuthed("/playlists/edit", "id=99&kind=XTREAM", session).status)
     }
 
     @Test
     fun `a delete needs confirming, and is answered before the screen closes`() {
         start()
-        val cookie = unlock()
-        assertEquals(422, send("/playlists/delete", "id=1", cookie).status)
+        val session = unlock()
+        assertEquals(422, sendAuthed("/playlists/delete", "id=1", session).status)
         assertTrue(handler.calls.isEmpty())
 
         // Closing the screen stops the server, which must not cost the phone its answer.
         handler.whenAnswered = { server.stop() }
-        assertEquals(200, send("/playlists/delete", "id=1&confirm=1", cookie).status)
+        assertEquals(200, sendAuthed("/playlists/delete", "id=1&confirm=1", session).status)
         assertTrue(handler.answered.await(5, TimeUnit.SECONDS))
         assertEquals(listOf("delete 1"), handler.calls)
     }
@@ -189,23 +262,33 @@ class ConfigServerTest {
     @Test
     fun `the opening playlist is marked, and can be changed`() {
         start()
-        val cookie = unlock()
+        val session = unlock()
         // Nothing stored yet, so the first one is what opens.
-        assertTrue(send("/", cookie = cookie).body.contains("Opens on the TV"))
+        assertTrue(send("/", cookie = session.cookie).body.contains("Opens on the TV"))
 
-        val reply = send("/playlists/activate", "id=1", cookie)
+        val reply = sendAuthed("/playlists/activate", "id=1", session)
         assertEquals(200, reply.status)
         assertTrue(reply.body.contains("Home"))
-        assertEquals(422, send("/playlists/activate", "id=99", cookie).status)
-        assertEquals(422, send("/playlists/activate", "", cookie).status)
+        assertEquals(422, sendAuthed("/playlists/activate", "id=99", session).status)
+        assertEquals(422, sendAuthed("/playlists/activate", "", session).status)
         assertEquals(listOf("activate 1"), handler.calls)
     }
 
     @Test
-    fun `a stopped server does not start again`() {
+    fun `a stopped server can be restarted with a fresh code and cleared sessions`() {
+        start()
+        val firstSession = unlock()
         server.stop()
-        server.start()
         assertNull(server.info.value)
+
+        server.start()
+        val restarted = server.info.value
+        assertNotNull(restarted)
+        // Old session cookie from before stop() must no longer work.
+        assertEquals(403, sendAuthed("/keys", "tmdbKey=x", firstSession).status)
+        // A fresh session with the new code works normally.
+        val secondSession = unlock()
+        assertEquals(200, sendAuthed("/keys", "tmdbKey=fresh", secondSession).status)
     }
 
     @Test
@@ -216,10 +299,10 @@ class ConfigServerTest {
             val info = pairing.info.value
             assumeTrue("no LAN address", info != null)
             val form = "serverUrl=http%3A%2F%2Fh&username=u&password=p&code="
-            assertEquals(200, send(info!!.port, "/").status)
-            assertEquals(403, send(info.port, "/submit", form).status)
+            assertEquals(200, send(info!!.host, info.port, "/").status)
+            assertEquals(403, send(info.host, info.port, "/submit", form).status)
             assertNull(pairing.submission.value)
-            assertEquals(200, send(info.port, "/submit", form + info.code).status)
+            assertEquals(200, send(info.host, info.port, "/submit", form + info.code).status)
             assertNotNull(pairing.submission.value)
             assertNotEquals(info.code, pairing.info.value!!.code)
         } finally {
@@ -237,7 +320,7 @@ class ConfigServerTest {
             assumeTrue("no LAN address", info != null)
             val wrong = if (info!!.code == "000000") "000001" else "000000"
             val form = "serverUrl=http%3A%2F%2Ftyped&username=u&password=p&code="
-            fun submit(code: String) = send(info.port, "/submit", form + code)
+            fun submit(code: String) = send(info.host, info.port, "/submit", form + code)
 
             // A success in between gives the whole budget back.
             repeat(UnlockGuard.MAX_FAILURES - 1) { assertEquals(403, submit(wrong).status) }

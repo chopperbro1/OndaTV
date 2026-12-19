@@ -133,21 +133,41 @@ class PairingFormTest {
     }
 
     @Test
-    fun `form includes metadata key inputs and escapes them on re-render`() {
+    fun `form includes metadata key inputs and never echoes secrets on re-render`() {
         val blankHtml = pairingFormHtml()
         assertTrue(blankHtml.contains("""name="tmdbKey""""))
         assertTrue(blankHtml.contains("""name="tvdbKey""""))
 
         val errorHtml = pairingFormHtml(
             values = mapOf(
-                "tmdbKey" to "\"><script>alert(1)</script>",
-                "tvdbKey" to "k&v'\"<2>",
+                "code" to "123456",
+                "name" to "My TV",
+                "username" to "alice",
+                "password" to "super-secret-pw",
+                "m3uUrl" to "http://m3u.example/list?password=m3u-secret",
+                "epgUrl" to "http://epg.example/xmltv?token=epg-secret",
+                "serverUrl" to "http://user:url-secret@panel.example:8080",
+                "backups" to "http://clean-backup.example:8080\nhttp://u:backup-secret@bad.example",
+                "tmdbKey" to "tmdb-secret-value",
+                "tvdbKey" to "tvdb-secret-value",
             ),
-            error = "Wrong code",
+            error = "That code does not match the one on the TV.",
         )
-        assertFalse(errorHtml.contains("<script>"))
-        assertTrue(errorHtml.contains("""value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""""))
-        assertTrue(errorHtml.contains("""value="k&amp;v&#39;&quot;&lt;2&gt;""""))
+        // Secrets must never be echoed back on re-render.
+        assertFalse(errorHtml.contains("super-secret-pw"))
+        assertFalse(errorHtml.contains("m3u-secret"))
+        assertFalse(errorHtml.contains("m3u.example"))
+        assertFalse(errorHtml.contains("epg-secret"))
+        assertFalse(errorHtml.contains("epg.example"))
+        assertFalse(errorHtml.contains("url-secret"))
+        assertFalse(errorHtml.contains("backup-secret"))
+        assertFalse(errorHtml.contains("tmdb-secret-value"))
+        assertFalse(errorHtml.contains("tvdb-secret-value"))
+
+        // Non-secret values and credential-free backup lines are preserved.
+        assertTrue(errorHtml.contains("""value="My TV""""))
+        assertTrue(errorHtml.contains("""value="alice""""))
+        assertTrue(errorHtml.contains("http://clean-backup.example:8080"))
     }
 
     @Test

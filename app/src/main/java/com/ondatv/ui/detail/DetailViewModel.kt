@@ -8,6 +8,7 @@ import com.ondatv.data.model.Episode
 import com.ondatv.data.model.LiveStream
 import com.ondatv.data.model.Movie
 import com.ondatv.data.model.Playlist
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.model.Series
 import com.ondatv.data.remote.xtream.XtreamUrls
 import com.ondatv.data.repo.CatalogRepository
@@ -97,7 +98,10 @@ class DetailViewModel(
                 throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(isLoading = false, error = e.message ?: "Could not load this title.")
+                    it.copy(
+                        isLoading = false,
+                        error = e.message?.let(::redactErrorText) ?: "Could not load this title.",
+                    )
                 }
             }
         }

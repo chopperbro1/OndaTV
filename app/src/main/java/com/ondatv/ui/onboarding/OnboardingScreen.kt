@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
@@ -74,7 +78,21 @@ fun OnboardingScreen(
         state.createdPlaylistId?.let(onDone)
     }
 
-    LaunchedEffect(viewModel) { viewModel.startPairing() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.startPairing()
+                Lifecycle.Event.ON_STOP -> viewModel.stopPairing()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopPairing()
+        }
+    }
 
     // Focus the first field on entry; without this the D-pad has nowhere to
     // start and the first press appears to do nothing.
@@ -216,6 +234,7 @@ fun OnboardingScreen(
                     onValueChange = viewModel::setTmdbKey,
                     placeholder = "themoviedb.org · Settings · API · API Key (v3 auth)",
                     enabled = !state.isSubmitting,
+                    isPassword = true,
                 )
                 TvTextField(
                     label = "TheTVDB API key (series)",
@@ -223,6 +242,7 @@ fun OnboardingScreen(
                     onValueChange = viewModel::setTvdbKey,
                     placeholder = "thetvdb.com · Dashboard · API Keys",
                     enabled = !state.isSubmitting,
+                    isPassword = true,
                     imeAction = ImeAction.Done,
                 )
             }

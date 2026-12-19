@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,7 +24,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import com.ondatv.data.local.LanguageCountRow
 import com.ondatv.data.remote.CatalogException
+import com.ondatv.data.remote.redactUrlCredentials
 import com.ondatv.data.remote.pairing.CatalogueLoad
 import com.ondatv.data.remote.pairing.ConfigHandler
 import com.ondatv.data.remote.pairing.ConfigServer
@@ -165,15 +170,51 @@ class SettingsViewModel(
         _state.update { it.copy(counts = catalog.counts(id)) }
     }
 
+    private val phoneConfigLock = Any()
+    private var phoneConfigDesired = false
+    private var phoneConfigClosed = false
+
     /**
-     * Starts the phone page; called when the screen appears. It runs until this
-     * ViewModel is cleared, which is when the screen leaves the back stack.
+     * Starts the phone page while Settings is in the foreground. Safe to call
+     * repeatedly and off the main thread.
      */
     fun startPhoneConfig() {
-        viewModelScope.launch(Dispatchers.IO) { phoneConfig.start() }
+        synchronized(phoneConfigLock) {
+            if (phoneConfigClosed) return
+            phoneConfigDesired = true
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldStart = synchronized(phoneConfigLock) {
+                phoneConfigDesired && !phoneConfigClosed
+            }
+            if (!shouldStart) return@launch
+            phoneConfig.start()
+            val shouldStop = synchronized(phoneConfigLock) {
+                !phoneConfigDesired || phoneConfigClosed
+            }
+            if (shouldStop) phoneConfig.stop()
+        }
+    }
+
+    /**
+     * Stops the phone page when Settings leaves the foreground, ending active
+     * sessions and invalidating the pairing code. Safe to call repeatedly.
+     */
+    fun stopPhoneConfig() {
+        synchronized(phoneConfigLock) { phoneConfigDesired = false }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldStop = synchronized(phoneConfigLock) {
+                !phoneConfigDesired || phoneConfigClosed
+            }
+            if (shouldStop) phoneConfig.stop()
+        }
     }
 
     override fun onCleared() {
+        synchronized(phoneConfigLock) {
+            phoneConfigDesired = false
+            phoneConfigClosed = true
+        }
         phoneConfig.stop()
     }
 
@@ -347,7 +388,21 @@ fun SettingsScreen(
 
     LaunchedEffect(playlistId) { viewModel.bind(playlistId) }
 
-    LaunchedEffect(viewModel) { viewModel.startPhoneConfig() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.startPhoneConfig()
+                Lifecycle.Event.ON_STOP -> viewModel.stopPhoneConfig()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopPhoneConfig()
+        }
+    }
 
     LaunchedEffect(state.playlistRemoved) {
         if (state.playlistRemoved) onPlaylistRemoved()
@@ -822,6 +877,7 @@ private fun MetadataKeysSection(
             value = state.tmdbKey,
             onValueChange = viewModel::setTmdbKey,
             placeholder = "themoviedb.org · Settings · API · API Key (v3 auth)",
+            isPassword = true,
             modifier = Modifier.width(420.dp),
         )
         TvTextField(
@@ -829,6 +885,7 @@ private fun MetadataKeysSection(
             value = state.tvdbKey,
             onValueChange = viewModel::setTvdbKey,
             placeholder = "thetvdb.com · Dashboard · API Keys",
+            isPassword = true,
             imeAction = ImeAction.Done,
             modifier = Modifier.width(420.dp),
         )
@@ -866,14 +923,9 @@ private fun InfoRow(label: String, value: String) {
 }
 
 /**
- * A URL with any credential query values masked, for display.
+ * A URL with any credential query values or userinfo masked, for display.
  *
- * Xtream guide and M3U URLs carry the account password as a query parameter
- * (`…xmltv.php?username=…&password=…`, `get.php?…&password=…`). The value is
- * replaced, the parameter name kept, so the viewer can still see that a
- * password is part of the address.
+ * Delegates to the shared data-layer helper so TV and phone pages mask
+ * consistently.
  */
-internal fun redactCredentials(url: String): String =
-    CREDENTIAL_PARAM.replace(url) { m -> m.groupValues[1] + "=••••" }
-
-private val CREDENTIAL_PARAM = Regex("""(?i)\b(password|pass|pwd|token)=[^&#\s]*""")
+internal fun redactCredentials(url: String): String = redactUrlCredentials(url)

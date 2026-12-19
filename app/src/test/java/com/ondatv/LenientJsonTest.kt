@@ -1,11 +1,13 @@
 package com.ondatv
 
+import com.ondatv.data.remote.CatalogException
 import com.ondatv.data.remote.xtream.LenientJson.lenientDouble
 import com.ondatv.data.remote.xtream.LenientJson.lenientEpochMillis
 import com.ondatv.data.remote.xtream.LenientJson.lenientInt
 import com.ondatv.data.remote.xtream.LenientJson.lenientString
 import com.ondatv.data.remote.xtream.LenientJson.readLenientList
 import com.ondatv.data.remote.xtream.LenientJson.readObject
+import com.ondatv.data.remote.xtream.LenientJson.readTopLevelList
 import com.squareup.moshi.JsonReader
 import okio.Buffer
 import org.junit.Assert.assertEquals
@@ -199,5 +201,26 @@ class LenientJsonTest {
         assertEquals(12.0, readValue("""{"v":"12 "}""") { lenientDouble() }!!, 0.0)
         assertEquals(12.0, readValue("""{"v":"\t12"}""") { lenientDouble() }!!, 0.0)
         assertEquals(1.5, readValue("""{"v":" 1.5 "}""") { lenientDouble() }!!, 0.0)
+    }
+
+    @Test
+    fun `top-level list rejects HTML and scalar replies instead of wiping the catalogue`() {
+        for (bad in listOf("<html><body>503</body></html>", "false", "\"\"", "123", "")) {
+            assertThrows("Expected CatalogException for $bad", CatalogException::class.java) {
+                reader(bad).readTopLevelList { r -> r.lenientInt() }
+            }
+        }
+    }
+
+    @Test
+    fun `top-level list still accepts wrapped objects, empty arrays, and null`() {
+        val wrapped = reader("""{"result":[{"id":9}]}""").readTopLevelList { r ->
+            var id: Int? = null
+            r.readObject { id = r.lenientInt() }
+            id
+        }
+        assertEquals(listOf(9), wrapped)
+        assertEquals(emptyList<Int>(), reader("[]").readTopLevelList { r -> r.lenientInt() })
+        assertEquals(emptyList<Int>(), reader("null").readTopLevelList { r -> r.lenientInt() })
     }
 }

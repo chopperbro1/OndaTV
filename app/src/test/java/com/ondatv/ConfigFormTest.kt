@@ -257,8 +257,27 @@ class ConfigFormTest {
             "http://h/a?username=bob&password=••••&TOKEN=••••",
             maskCredentials("http://h/a?username=bob&password=x&TOKEN=y"),
         )
+        assertEquals(
+            "http://••••@h:80/a?access_token=••••&api_key=••••&session_token=••••&bypass=1",
+            maskCredentials("http://bob:pw@h:80/a?access_token=t1&api_key=k2&session_token=t3&bypass=1"),
+        )
         assertEquals("http://••••@h:80/a", maskCredentials("http://bob:pw@h:80/a"))
         assertEquals("http://h:80/a@b", maskCredentials("http://h:80/a@b"))
+    }
+
+    @Test
+    fun `every post-unlock form embeds the csrf token`() {
+        val other = xtream.copy(id = 8, name = "Other")
+        val html = configPageHtml(
+            listOf(xtream, other),
+            SavedKeys(false, false),
+            activeId = 7,
+            csrfToken = "csrf-tok-123",
+        )
+        val formCount = Regex("<form ").findAll(html).count()
+        val tokenCount = Regex("""<input type="hidden" name="csrf" value="csrf-tok-123">""").findAll(html).count()
+        assertTrue(formCount >= 6)
+        assertEquals(formCount, tokenCount)
     }
 
     // MARK: - Session

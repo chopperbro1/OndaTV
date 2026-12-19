@@ -71,12 +71,13 @@ class MetadataRepository(
         }
 
     /** The cache only, for list screens that must not fire a request per card. */
-    suspend fun cached(mediaKeys: List<String>): Map<String, TitleMetadata> =
-        if (mediaKeys.isEmpty()) {
-            emptyMap()
-        } else {
-            dao.byKeys(mediaKeys).associate { it.mediaKey to it.toModel() }
-        }
+    suspend fun cached(mediaKeys: List<String>): Map<String, TitleMetadata> {
+        if (mediaKeys.isEmpty()) return emptyMap()
+        // SQLite caps a statement at 999 bound parameters on API 23–29.
+        return mediaKeys.distinct().chunked(900)
+            .flatMap { chunk -> dao.byKeys(chunk) }
+            .associate { it.mediaKey to it.toModel() }
+    }
 
     private suspend fun lookup(
         mediaKey: String,

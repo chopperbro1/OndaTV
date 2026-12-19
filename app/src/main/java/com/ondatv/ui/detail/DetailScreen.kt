@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -167,7 +168,10 @@ private fun ChannelDetail(
             } else {
                 SectionHeader("Guide")
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.guide, key = { it.startMillis }) { listing ->
+                    itemsIndexed(
+                        items = state.guide,
+                        key = { index, listing -> "${listing.id}-${listing.startMillis}-$index" },
+                    ) { _, listing ->
                         GuideRow(listing = listing, now = now, clockFormat = clockFormat)
                     }
                 }

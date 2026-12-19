@@ -76,7 +76,7 @@ private object Routes {
 @Composable
 fun OndaNavHost(container: AppContainer) {
     val navController = rememberNavController()
-    val handoff = remember { PlaybackHandoff() }
+    val handoff = container.playbackHandoff
     // Some destinations (a Continue Watching episode) have to be resolved
     // against the local catalogue before they can be navigated to, so
     // navigation happens on a scope rather than in the click handler itself.
@@ -84,8 +84,13 @@ fun OndaNavHost(container: AppContainer) {
     var startResolved by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        if (navController.currentDestination?.route != Routes.LOADING) {
+            startResolved = true
+            return@LaunchedEffect
+        }
         val existing = container.openingPlaylist()
         startResolved = true
+        if (navController.currentDestination?.route != Routes.LOADING) return@LaunchedEffect
         navController.navigate(
             if (existing != null) Routes.home(existing.id) else Routes.ONBOARDING
         ) {
@@ -280,14 +285,17 @@ fun OndaNavHost(container: AppContainer) {
         composable(Routes.PLAYER) {
             // Peeked rather than taken: a recomposition of this route must not
             // find the request already consumed and show an error instead of
-            // the video.
+            // the video. After process death, handoff is empty — pop back
+            // instead of leaving the viewer on a dead player.
             val request = handoff.peek()
             if (request == null) {
-                StatusMessage(text = "Nothing to play")
+                LaunchedEffect(Unit) { navController.popBackStack() }
                 return@composable
             }
             val viewModel: PlayerViewModel = viewModel(
-                factory = factory { PlayerViewModel(container.catalog, container.settings) }
+                factory = factory {
+                    PlayerViewModel(container.catalog, container.settings, container.appScope)
+                }
             )
             PlayerScreen(
                 viewModel = viewModel,

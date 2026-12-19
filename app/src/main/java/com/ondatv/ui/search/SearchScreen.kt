@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,59 +97,71 @@ fun SearchScreen(
                 detail = "Try a shorter or differently spelled term.",
             )
 
-            else -> Column(Modifier.fillMaxSize()) {
+            else -> LazyColumn(Modifier.fillMaxSize()) {
                 if (state.results.live.isNotEmpty()) {
-                    SectionHeader("Channels")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(state.results.live, key = { it.streamId }) { channel ->
-                            ChannelCard(
-                                name = channel.name,
-                                logoUrl = channel.logoUrl,
-                                channelNumber = channel.num,
-                                onClick = { onNavigate(BrowseDestination.Channel(channel.streamId)) },
-                            )
+                    item(key = "section-channels") {
+                        Column {
+                            SectionHeader("Channels")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(state.results.live, key = { it.streamId }) { channel ->
+                                    ChannelCard(
+                                        name = channel.name,
+                                        logoUrl = channel.logoUrl,
+                                        channelNumber = channel.num,
+                                        onClick = { onNavigate(BrowseDestination.Channel(channel.streamId)) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(28.dp))
                         }
                     }
-                    Spacer(Modifier.height(28.dp))
                 }
 
                 if (state.results.movies.isNotEmpty()) {
-                    SectionHeader("Movies")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(state.results.movies, key = { it.streamId }) { movie ->
-                            PosterCard(
-                                title = movie.name,
-                                imageUrl = movie.posterUrl,
-                                subtitle = cardMeta(
-                                    movie.releaseDate?.take(4)
-                                        ?: state.metadata[PlaybackKeys.of(movie)]?.year,
-                                    primaryGenre(movie.genre),
-                                ),
-                                rating = movie.rating.takeIf { it > 0 }
-                                    ?: state.metadata[PlaybackKeys.of(movie)]?.rating,
-                                onClick = { onNavigate(BrowseDestination.Movie(movie.streamId)) },
-                            )
+                    item(key = "section-movies") {
+                        Column {
+                            SectionHeader("Movies")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(state.results.movies, key = { it.streamId }) { movie ->
+                                    PosterCard(
+                                        title = movie.name,
+                                        imageUrl = movie.posterUrl,
+                                        subtitle = cardMeta(
+                                            movie.releaseDate?.take(4)
+                                                ?: state.metadata[PlaybackKeys.of(movie)]?.year,
+                                            primaryGenre(movie.genre),
+                                        ),
+                                        rating = movie.rating.takeIf { it > 0 }
+                                            ?: state.metadata[PlaybackKeys.of(movie)]?.rating,
+                                        onClick = { onNavigate(BrowseDestination.Movie(movie.streamId)) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(28.dp))
                         }
                     }
-                    Spacer(Modifier.height(28.dp))
                 }
 
                 if (state.results.series.isNotEmpty()) {
-                    SectionHeader("Series")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(state.results.series, key = { it.seriesId }) { series ->
-                            PosterCard(
-                                title = series.name,
-                                imageUrl = series.posterUrl,
-                                subtitle = cardMeta(
-                                    series.releaseDate?.take(4)
-                                        ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.year,
-                                    primaryGenre(series.genre),
-                                ),
-                                rating = series.rating.takeIf { it > 0 }
-                                    ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.rating,
-                                onClick = { onNavigate(BrowseDestination.Series(series.seriesId)) },
-                            )
+                    item(key = "section-series") {
+                        Column {
+                            SectionHeader("Series")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(state.results.series, key = { it.seriesId }) { series ->
+                                    PosterCard(
+                                        title = series.name,
+                                        imageUrl = series.posterUrl,
+                                        subtitle = cardMeta(
+                                            series.releaseDate?.take(4)
+                                                ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.year,
+                                            primaryGenre(series.genre),
+                                        ),
+                                        rating = series.rating.takeIf { it > 0 }
+                                            ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.rating,
+                                        onClick = { onNavigate(BrowseDestination.Series(series.seriesId)) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
