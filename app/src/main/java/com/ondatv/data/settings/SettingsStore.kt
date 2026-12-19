@@ -12,6 +12,7 @@ import com.ondatv.data.model.Playlist
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The viewer's own API credentials for the metadata services. */
 data class MetadataKeys(
@@ -65,6 +66,20 @@ internal fun activeIdAfterDelete(storedId: Long?, deletedId: Long, remaining: Li
     if (storedId == deletedId) remaining.firstOrNull()?.id else storedId
 
 private val Context.preferences: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+/**
+ * The live switch behind the dialogue-boost setting; see
+ * `DialogueBoostProcessor` for what it does to the audio.
+ *
+ * It is read on the audio thread, once per buffer, so it is a plain atomic
+ * rather than a flow: the audio thread can neither suspend nor collect. It
+ * lives beside the setting rather than on the processor so the data layer
+ * never imports the UI layer — [SettingsStore] writes it, the processor reads
+ * it, and a player start seeds it from the stored value.
+ */
+object DialogueBoostFlag {
+    val enabled = AtomicBoolean(false)
+}
 
 /**
  * App preferences that are not part of a playlist.
@@ -158,6 +173,26 @@ class SettingsStore(context: Context) {
     }
 
     /**
+     * Whether dialogue boost is on; see `DialogueBoostProcessor`. Defaults to
+     * false: it changes how every title sounds, so it is the viewer's call to
+     * make, not the app's.
+     */
+    val dialogueBoost: Flow<Boolean> = store.data.map { prefs -> prefs[DIALOGUE_BOOST] ?: false }
+
+    suspend fun currentDialogueBoost(): Boolean = dialogueBoost.first()
+
+    /**
+     * Persists the choice and hands it straight to the processor, so a player
+     * that is already running follows without a restart. Straight to it rather
+     * than through [dialogueBoost] because the processor runs on the audio
+     * thread and reads a plain atomic flag, not a coroutine flow.
+     */
+    suspend fun setDialogueBoost(value: Boolean) {
+        store.edit { it[DIALOGUE_BOOST] = value }
+        DialogueBoostFlag.enabled.set(value)
+    }
+
+    /**
      * The playlist the app opens on, or null when none was ever chosen. It may
      * name a playlist that no longer exists: read it through
      * [resolveActivePlaylist].
@@ -179,5 +214,6 @@ class SettingsStore(context: Context) {
         val LIVE_VIEW_MODE = stringPreferencesKey("live_view_mode")
         val GUIDE_CLOCK_24_HOUR = booleanPreferencesKey("guide_clock_24_hour")
         val ACTIVE_PLAYLIST_ID = longPreferencesKey("active_playlist_id")
+        val DIALOGUE_BOOST = booleanPreferencesKey("dialogue_boost")
     }
 }

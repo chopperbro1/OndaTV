@@ -82,6 +82,8 @@ data class SettingsUiState(
     val videoFit: String = "square",
     /** Guide times as 24-hour, or 12-hour with AM/PM when false. */
     val guideClock24Hour: Boolean = true,
+    /** Dialogue boost on the player's audio; see `DialogueBoostProcessor`. */
+    val dialogueBoost: Boolean = false,
     /** The active language filter, and what each choice would leave. */
     val languageFilter: LanguageFilter = LanguageFilter(),
     val languageCounts: List<LanguageCountRow> = emptyList(),
@@ -113,6 +115,7 @@ class SettingsViewModel(
             val keys = settings.current()
             val fit = settings.currentVideoAspect()
             val clock24Hour = settings.currentGuideClock24Hour()
+            val dialogueBoost = settings.currentDialogueBoost()
             val filter = settings.currentLanguageFilter()
             _state.update {
                 it.copy(
@@ -120,6 +123,7 @@ class SettingsViewModel(
                     tvdbKey = keys.tvdb,
                     videoFit = fit,
                     guideClock24Hour = clock24Hour,
+                    dialogueBoost = dialogueBoost,
                     languageFilter = filter,
                 )
             }
@@ -195,6 +199,12 @@ class SettingsViewModel(
     fun setGuideClock24Hour(value: Boolean) {
         _state.update { it.copy(guideClock24Hour = value) }
         viewModelScope.launch { settings.setGuideClock24Hour(value) }
+    }
+
+    /** Saves dialogue boost; a stream that is already playing follows at once. */
+    fun setDialogueBoost(value: Boolean) {
+        _state.update { it.copy(dialogueBoost = value) }
+        viewModelScope.launch { settings.setDialogueBoost(value) }
     }
 
     /** Picks the catalogue language; null shows everything. */
@@ -368,6 +378,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(36.dp))
             VideoSection(state = state, viewModel = viewModel)
             Spacer(Modifier.height(36.dp))
+            AudioSection(state = state, viewModel = viewModel)
+            Spacer(Modifier.height(36.dp))
             GuideClockSection(state = state, viewModel = viewModel)
             Spacer(Modifier.height(36.dp))
             LanguageSection(state = state, viewModel = viewModel)
@@ -476,6 +488,9 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(36.dp))
         VideoSection(state = state, viewModel = viewModel)
+
+        Spacer(Modifier.height(36.dp))
+        AudioSection(state = state, viewModel = viewModel)
 
         Spacer(Modifier.height(36.dp))
         GuideClockSection(state = state, viewModel = viewModel)
@@ -678,6 +693,47 @@ private fun FitOption(
     viewModel: SettingsViewModel,
 ) {
     Button(onClick = { viewModel.setVideoFit(value) }) {
+        Text(if (selected == value) "✓ $label" else label)
+    }
+}
+
+/**
+ * Audio: dialogue boost.
+ *
+ * The description says up front that it only works when the TV decodes the
+ * audio, because a viewer whose soundbar takes the bitstream would otherwise
+ * flip it, hear nothing change, and reasonably conclude it is broken.
+ */
+@Composable
+private fun AudioSection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+) {
+    SectionHeader("Audio")
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = "Dialogue boost makes voices easier to follow against music and " +
+            "effects. It only applies when the TV decodes the audio itself, not " +
+            "when sound is passed through to a soundbar or receiver.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = OndaOnSurfaceMuted,
+        modifier = Modifier.width(760.dp),
+    )
+    Spacer(Modifier.height(18.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        DialogueBoostOption("Off", false, state.dialogueBoost, viewModel)
+        DialogueBoostOption("On", true, state.dialogueBoost, viewModel)
+    }
+}
+
+@Composable
+private fun DialogueBoostOption(
+    label: String,
+    value: Boolean,
+    selected: Boolean,
+    viewModel: SettingsViewModel,
+) {
+    Button(onClick = { viewModel.setDialogueBoost(value) }) {
         Text(if (selected == value) "✓ $label" else label)
     }
 }

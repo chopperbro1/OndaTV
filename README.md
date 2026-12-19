@@ -17,6 +17,8 @@ service, OndaTV plays it.
 - **Movies and Series** browsing by category, with episode lists for series
 - **Pick up where you left off** — playback resumes, and Continue Watching
   keeps track
+- **Dialogue boost** (Settings → Audio) makes voices easier to follow over
+  music and sound effects
 - **Search** across everything in one place
 - Works with the two things most IPTV providers give you: an **Xtream Codes
   login** (server URL, username, password) or an **M3U/M3U8 playlist link**.

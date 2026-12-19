@@ -17,13 +17,18 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.ondatv.data.model.ContentKind
 import com.ondatv.data.remote.CATALOG_USER_AGENT
 import com.ondatv.data.remote.Http
 import com.ondatv.data.repo.CatalogRepository
 import com.ondatv.data.repo.PlaybackKeys
+import com.ondatv.data.settings.DialogueBoostFlag
 import com.ondatv.data.settings.SettingsStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -318,7 +323,10 @@ class PlayerViewModel(
         lastGoodPositionMs = if (request.isLive) 0L else request.startPositionMs.coerceAtLeast(0L)
         loadFavorite(request)
 
-        val exo = ExoPlayer.Builder(context)
+        // Read before the player exists, so its first buffer already follows
+        // the setting; changes after that reach the processor directly.
+        DialogueBoostFlag.enabled.set(settings.currentDialogueBoost())
+        val exo = ExoPlayer.Builder(context, dialogueBoostRenderers(context))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory(context)))
             .setLoadControl(loadControl(request.isLive))
             // Audio focus so playback ducks for system sounds and stops when
@@ -338,6 +346,25 @@ class PlayerViewModel(
         player = exo
         trackPosition()
     }
+
+    /**
+     * The default renderers, with [DialogueBoostProcessor] in the audio sink.
+     *
+     * The processor is always in the chain and switches itself on and off, so
+     * the setting can change mid-playback without rebuilding the player — a
+     * rebuild would re-initialise the video decoder, which on a TV box is a
+     * multi-second black screen.
+     */
+    private fun dialogueBoostRenderers(context: Context): RenderersFactory =
+        object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(DialogueBoostProcessor()))
+                .build()
+        }
 
     /**
      * Resolves what favouriting [request] would store, and whether it already
