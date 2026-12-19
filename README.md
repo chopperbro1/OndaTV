@@ -153,5 +153,6 @@ own, and you're responsible for having the right to use it.
   Agent work on this repository
 - **Claude Code** ([Anthropic](https://www.anthropic.com)) — feature
   development, including the dialogue boost
-- **Gemini Neon** (Google, via the Antigravity CLI) — coding, including the
-  onboarding API-key inputs
+- **Gemini Neon** (Google, via
+  [Antigravity](https://github.com/google-antigravity)) — coding, including
+  the onboarding API-key inputs
