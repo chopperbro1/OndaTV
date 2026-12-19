@@ -45,17 +45,22 @@ import kotlin.math.sqrt
  * the quiet side — dialogue in the centre channel would wander. One gain for
  * every channel keeps the image where the mix put it.
  *
- * Applies only when the TV decodes the audio itself. Audio routed out as a
- * compressed bitstream (passthrough of AC-3, E-AC-3 or DTS to a soundbar or
- * receiver, or offloaded to a hardware decoder) never reaches the audio
- * processors at all — there are no samples to process, only encoded frames —
- * so on those setups the toggle has no effect, by nature rather than by bug.
+ * The processor only ever sees PCM: a compressed bitstream passed through to
+ * a soundbar or receiver has no samples to process. So when dialogue boost is
+ * enabled, the player's audio sink is built without passthrough (see
+ * `PlayerViewModel`), and AC-3, E-AC-3 and DTS streams are decoded on the
+ * device to PCM and reach this processor. When the setting is off, the player
+ * builds the default sink, which allows passthrough again.
  *
  * Live toggle: `DialogueBoostFlag.enabled` is read on every buffer, so
  * flipping it changes playback on the next buffer without rebuilding the
  * player. For that the processor stays active (in the sink's chain) even
  * while off; off is a bit-exact copy, not "roughly the same", so it costs a
- * memcpy and nothing audible.
+ * memcpy and nothing audible. With boost enabled the sink decodes, so turning
+ * it off mid-playback bypasses the processor and turning it back on resumes
+ * the effect. A sink built while the setting was off may still pass
+ * compressed formats through to the hardware; for those, turning it on takes
+ * effect from the next playback.
  */
 @OptIn(UnstableApi::class)
 class DialogueBoostProcessor : BaseAudioProcessor() {

@@ -700,9 +700,9 @@ private fun FitOption(
 /**
  * Audio: dialogue boost.
  *
- * The description says up front that it only works when the TV decodes the
- * audio, because a viewer whose soundbar takes the bitstream would otherwise
- * flip it, hear nothing change, and reasonably conclude it is broken.
+ * The description says up front that turning it on makes the TV decode the
+ * sound itself, because a viewer with a soundbar or receiver would otherwise
+ * notice surround passthrough stop and reasonably conclude something broke.
  */
 @Composable
 private fun AudioSection(
@@ -713,8 +713,9 @@ private fun AudioSection(
     Spacer(Modifier.height(8.dp))
     Text(
         text = "Dialogue boost makes voices easier to follow against music and " +
-            "effects. It only applies when the TV decodes the audio itself, not " +
-            "when sound is passed through to a soundbar or receiver.",
+            "effects. While it is on, the TV decodes the sound itself instead of " +
+            "passing surround audio through to a soundbar or receiver; " +
+            "passthrough works again when it is off.",
         style = MaterialTheme.typography.bodyMedium,
         color = OndaOnSurfaceMuted,
         modifier = Modifier.width(760.dp),

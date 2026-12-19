@@ -354,6 +354,23 @@ class PlayerViewModel(
      * the setting can change mid-playback without rebuilding the player — a
      * rebuild would re-initialise the video decoder, which on a TV box is a
      * multi-second black screen.
+     *
+     * The sink itself is built in one of two modes, chosen from
+     * `DialogueBoostFlag.enabled` when the player is built:
+     *
+     * - **Boost on:** `DefaultAudioSink.Builder()` with no Context. Such a sink
+     *   keeps the static, PCM-only default capabilities and never starts an
+     *   audio-capabilities receiver, so it reports AC-3, E-AC-3 and DTS as
+     *   unsupported. The renderer then decodes those formats on the box, and
+     *   the PCM passes through [DialogueBoostProcessor]. A Context-built sink
+     *   cannot be made to do this: it reads the HDMI sink's capabilities and
+     *   its receiver overwrites any capabilities set on the builder.
+     * - **Boost off:** `DefaultAudioSink.Builder(context)`, the device's real
+     *   capabilities, so passthrough to a soundbar or receiver works as normal.
+     *
+     * Because the choice is made here, a changed setting decides decode versus
+     * passthrough from the next playback; within the current one only the
+     * processor's on/off follows it.
      */
     private fun dialogueBoostRenderers(context: Context): RenderersFactory =
         object : DefaultRenderersFactory(context) {
@@ -361,9 +378,18 @@ class PlayerViewModel(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(DialogueBoostProcessor()))
-                .build()
+            ): AudioSink {
+                val builder = if (DialogueBoostFlag.enabled.get()) {
+                    DefaultAudioSink.Builder()
+                } else {
+                    DefaultAudioSink.Builder(context)
+                }
+                return builder
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(DialogueBoostProcessor()))
+                    .build()
+            }
         }
 
     /**
