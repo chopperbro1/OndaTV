@@ -1,0 +1,44 @@
+# Publishes a GitHub Release from the pre-built APK on the `release-assets`
+# branch. Run order for a new release (see docs/DEVELOPING.md):
+#   1. commit the new OndaTV-x.y.z.apk and release-notes/vX.Y.Z.md to
+#      `release-assets` and push that branch
+#   2. push the matching tag vX.Y.Z (on any branch)
+name: Publish release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release-assets branch (APK + notes)
+        uses: actions/checkout@v4
+        with:
+          ref: release-assets
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          APK=$(ls OndaTV-*.apk | head -1)
+          VER=${APK#OndaTV-}; VER=${VER%.apk}
+          echo "Publishing $APK for tag $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --verify-tag \
+              --title "OndaTV $VER" \
+              --notes-file "release-notes/${TAG}.md"
+          fi
+          gh release view "$TAG"
