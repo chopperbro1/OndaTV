@@ -112,9 +112,10 @@ keys that you request yourself — none is bundled:
   (use the "API Key (v3 auth)" value)
 - **Series** — [TheTVDB](https://thetvdb.com/dashboard/account/apikeys)
 
-Enter them under **Settings → Descriptions and artwork**. Without keys,
-nothing changes and nothing is requested. The provider's own description
-always wins where it has one.
+You can enter them during first-time setup (on the TV or its phone page), or
+later under **Settings → Descriptions and artwork**. Without keys, nothing
+changes and nothing is requested. The provider's own description always wins
+where it has one.
 
 ## Troubleshooting
 
@@ -152,3 +153,5 @@ own, and you're responsible for having the right to use it.
   Agent work on this repository
 - **Claude Code** ([Anthropic](https://www.anthropic.com)) — feature
   development, including the dialogue boost
+- **Gemini Neon** (Google, via the Antigravity CLI) — coding, including the
+  onboarding API-key inputs
