@@ -3,6 +3,8 @@ package com.ondatv
 import com.ondatv.data.model.LiveStream
 import com.ondatv.data.remote.await
 import com.ondatv.data.repo.LIVE_STREAM_SQLITE_ORDER
+import com.ondatv.data.repo.compareUtf8Binary
+import com.ondatv.data.repo.stripBom
 import com.ondatv.data.repo.isGzipStream
 import com.ondatv.data.repo.isValidM3uFirstLine
 import com.ondatv.data.repo.pageInCategoryChunks
@@ -50,6 +52,11 @@ class SyncAndPagingTest {
         assertFalse(isValidM3uFirstLine("<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\">"))
         assertFalse(isValidM3uFirstLine("Unauthorized"))
         assertFalse(isValidM3uFirstLine("{\"error\":true}"))
+        // A line that merely mentions a URL is error text, not a URL list.
+        assertFalse(isValidM3uFirstLine("Unauthorized, see http://host/help"))
+        assertFalse(isValidM3uFirstLine("{\"error\":\"https://h\"}"))
+        assertFalse(isValidM3uFirstLine("ftp://host/list"))
+        assertTrue(isValidM3uFirstLine("\uFEFF\uFEFF  HTTPS://host/a.ts"))
     }
 
     // MARK: - B13: EPG gzip magic-byte detection
@@ -195,4 +202,37 @@ class SyncAndPagingTest {
         name = name,
         num = num,
     )
+
+    @Test
+    fun `stripBom removes every byte-order mark`() {
+        assertEquals("#EXTM3U", stripBom("\uFEFF#EXTM3U"))
+        assertEquals("#EXTM3U x", stripBom("\uFEFF#EXTM3U\uFEFF x"))
+    }
+
+    @Test
+    fun `compareUtf8Binary agrees in sign with comparing UTF-8 bytes`() {
+        fun bytes(a: String, b: String): Int {
+            val ab = a.toByteArray(Charsets.UTF_8)
+            val bb = b.toByteArray(Charsets.UTF_8)
+            for (i in 0 until minOf(ab.size, bb.size)) {
+                val d = (ab[i].toInt() and 0xff) - (bb[i].toInt() and 0xff)
+                if (d != 0) return d
+            }
+            return ab.size - bb.size
+        }
+        val samples = listOf(
+            "", "a", "B", "ab", "abc", "Zoo", "é", "e\u0301", "日本", "\uE000", "\uD83D\uDE00",
+            "\uD83D\uDE00x", "a\uD800", "a?", "\uFFFF", "\u0080", "\u007F",
+        )
+        for (a in samples) for (b in samples) {
+            assertEquals("$a vs $b", Integer.signum(bytes(a, b)), Integer.signum(compareUtf8Binary(a, b)))
+        }
+    }
+
+    @Test
+    fun `channel order breaks exact ties by stream id`() {
+        val sorted = listOf(stream(9, "Same", 1), stream(3, "Same", 1), stream(5, "Same", null), stream(4, "Same", null))
+            .sortedWith(LIVE_STREAM_SQLITE_ORDER)
+        assertEquals(listOf(3, 9, 4, 5), sorted.map { it.streamId })
+    }
 }

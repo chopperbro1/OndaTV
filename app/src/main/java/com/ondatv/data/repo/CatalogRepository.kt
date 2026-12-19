@@ -1,5 +1,7 @@
 package com.ondatv.data.repo
 
+import androidx.room.withTransaction
+import com.ondatv.data.local.EpisodeEntity
 import com.ondatv.data.local.LanguageCountRow
 import com.ondatv.data.local.OndaDatabase
 import com.ondatv.data.local.WatchProgressEntity
@@ -13,6 +15,8 @@ import com.ondatv.data.model.Movie
 import com.ondatv.data.model.Playlist
 import com.ondatv.data.model.Series
 import com.ondatv.data.model.WatchProgress
+import com.ondatv.data.remote.xtream.XtSeriesInfoResponse
+import com.ondatv.data.remote.xtream.XtVodInfo
 import com.ondatv.data.remote.xtream.XtreamClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -50,7 +54,11 @@ class CatalogRepository(
         limit: Int,
         offset: Int,
     ): List<LiveStream> =
-        db.liveStreams().page(playlistId, categoryId, language, includeUntagged, limit, offset)
+        if (categoryId == null) {
+            db.liveStreams().page(playlistId, language, includeUntagged, limit, offset)
+        } else {
+            db.liveStreams().pageInCategory(playlistId, categoryId, language, includeUntagged, limit, offset)
+        }
             .map { it.toModel() }
 
     /** Channels across a set of categories — the generalized bucket filter. */
@@ -79,7 +87,11 @@ class CatalogRepository(
         limit: Int,
         offset: Int,
     ): List<Movie> =
-        db.movies().page(playlistId, categoryId, language, includeUntagged, limit, offset)
+        if (categoryId == null) {
+            db.movies().page(playlistId, language, includeUntagged, limit, offset)
+        } else {
+            db.movies().pageInCategory(playlistId, categoryId, language, includeUntagged, limit, offset)
+        }
             .map { it.toModel() }
 
     suspend fun series(
@@ -90,7 +102,11 @@ class CatalogRepository(
         limit: Int,
         offset: Int,
     ): List<Series> =
-        db.series().page(playlistId, categoryId, language, includeUntagged, limit, offset)
+        if (categoryId == null) {
+            db.series().page(playlistId, language, includeUntagged, limit, offset)
+        } else {
+            db.series().pageInCategory(playlistId, categoryId, language, includeUntagged, limit, offset)
+        }
             .map { it.toModel() }
 
     /**
@@ -189,29 +205,15 @@ class CatalogRepository(
         }
 
         val info = xtream.seriesInfo(playlist, seriesId)
-        val rows = info.episodes.flatMap { (season, episodes) ->
-            episodes.mapIndexed { index, episode ->
-                com.ondatv.data.local.EpisodeEntity(
-                    playlistId = playlist.id,
-                    seriesId = seriesId,
-                    episodeId = episode.id.orEmpty(),
-                    season = episode.season ?: season,
-                    episodeNum = episode.episodeNum ?: (index + 1),
-                    title = episode.title?.takeIf { it.isNotBlank() }
-                        ?: "Episode ${episode.episodeNum ?: (index + 1)}",
-                    containerExtension = episode.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
-                    plot = episode.plot,
-                    stillUrl = episode.stillUrl,
-                    durationSecs = episode.durationSecs,
-                    airDate = episode.airDate,
-                    directUrl = episode.directSource?.takeIf { it.startsWith("http", ignoreCase = true) },
-                )
-            }
-        }.filter { it.episodeId.isNotEmpty() }
+        val rows = episodeRowsFrom(playlist.id, seriesId, info)
 
         if (rows.isNotEmpty()) {
-            db.episodes().clearSeries(playlist.id, seriesId)
-            db.episodes().upsertAll(rows)
+            // One transaction, so a reader never sees the series emptied, and
+            // a failure part-way keeps the old episodes.
+            db.withTransaction {
+                db.episodes().clearSeries(playlist.id, seriesId)
+                db.episodes().upsertAll(rows)
+            }
         }
         return rows.sortedWith(compareBy({ it.season }, { it.episodeNum })).map { it.toModel() }
     }
@@ -372,6 +374,10 @@ class CatalogRepository(
      */
     suspend fun withPanelDetails(playlist: Playlist, movie: Movie): Movie {
         if (!playlist.isXtream) return movie
+        // Already enriched by an earlier visit (or a generous panel): no request.
+        if (!movie.plot.isNullOrBlank() && !movie.director.isNullOrBlank() && !movie.actors.isNullOrBlank()) {
+            return movie
+        }
         val info = try {
             xtream.vodInfo(playlist, movie.streamId)
         } catch (e: CancellationException) {
@@ -379,17 +385,29 @@ class CatalogRepository(
         } catch (e: Exception) {
             return movie
         }
-        fun String?.orInfo(value: String?) = this?.takeIf { it.isNotBlank() } ?: value?.takeIf { it.isNotBlank() }
-        return movie.copy(
-            posterUrl = movie.posterUrl ?: httpUrl(info.movieImage),
-            plot = movie.plot.orInfo(info.plot),
-            genre = movie.genre.orInfo(info.genre),
-            releaseDate = movie.releaseDate.orInfo(info.releaseDate),
-            durationSecs = movie.durationSecs ?: info.durationSecs?.takeIf { it > 0 },
-            director = movie.director.orInfo(info.director),
-            actors = movie.actors.orInfo(info.actors),
-            tmdbId = movie.tmdbId.orInfo(info.tmdbId),
-        )
+        val merged = mergePanelDetails(movie, info)
+        if (merged != movie) {
+            // Stored, so the next visit is answered from Room. A failed write
+            // costs only that.
+            try {
+                db.movies().enrich(
+                    playlistId = movie.playlistId,
+                    streamId = movie.streamId,
+                    plot = merged.plot,
+                    duration = merged.durationSecs,
+                    director = merged.director,
+                    actors = merged.actors,
+                    release = merged.releaseDate,
+                    poster = merged.posterUrl,
+                    container = merged.containerExtension,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not worth failing the detail screen over.
+            }
+        }
+        return merged
     }
 
     suspend fun isFavorite(mediaKey: String): Boolean = db.favorites().isFavorite(mediaKey)
@@ -472,18 +490,100 @@ internal val LIVE_STREAM_SQLITE_ORDER: Comparator<LiveStream> = Comparator { a, 
         val byNum = a.num.compareTo(b.num)
         if (byNum != 0) return@Comparator byNum
     }
-    compareUtf8Binary(a.name, b.name)
+    val byName = compareUtf8Binary(a.name, b.name)
+    if (byName != 0) return@Comparator byName
+    // The queries' final `streamId` tie-breaker.
+    a.streamId.compareTo(b.streamId)
 }
 
+/**
+ * [a] and [b] compared as their UTF-8 bytes would be, unsigned — SQLite's
+ * BINARY collation — without encoding either string.
+ *
+ * UTF-8 byte order is code-point order, so comparing code points is enough.
+ * UTF-16 `char` order is not the same (a surrogate pair sorts below U+E000
+ * as chars but above it as code points), which is why this does not just
+ * use [String.compareTo]. An unpaired surrogate is encoded by the JDK as
+ * `?`, so it compares as `?` here too.
+ */
 internal fun compareUtf8Binary(a: String, b: String): Int {
-    val ab = a.toByteArray(Charsets.UTF_8)
-    val bb = b.toByteArray(Charsets.UTF_8)
-    val minLen = minOf(ab.size, bb.size)
-    for (i in 0 until minLen) {
-        val diff = (ab[i].toInt() and 0xff) - (bb[i].toInt() and 0xff)
-        if (diff != 0) return diff
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        val ca = utf8CodePointAt(a, i)
+        val cb = utf8CodePointAt(b, j)
+        if (ca != cb) return ca - cb
+        i += if (ca >= 0x10000) 2 else 1
+        j += if (cb >= 0x10000) 2 else 1
     }
-    return ab.size - bb.size
+    return (a.length - i).compareTo(0) - (b.length - j).compareTo(0)
+}
+
+/** The code point at [index], with an unpaired surrogate read as `?` as [String.toByteArray] does. */
+private fun utf8CodePointAt(s: String, index: Int): Int {
+    val c = s[index]
+    if (Character.isHighSurrogate(c) && index + 1 < s.length && Character.isLowSurrogate(s[index + 1])) {
+        return Character.toCodePoint(c, s[index + 1])
+    }
+    return if (Character.isSurrogate(c)) '?'.code else c.code
+}
+
+/**
+ * The episode rows to cache for one `get_series_info` reply.
+ *
+ * Rows without a provider id are dropped, and a repeated id keeps its first
+ * row only: panels do send duplicates, and two rows with one id crash the
+ * episode row's keyed lazy list. Stills go through [httpUrl], like every
+ * other artwork URL, so a non-http source is never handed to the loader.
+ */
+internal fun episodeRowsFrom(
+    playlistId: Long,
+    seriesId: Int,
+    info: XtSeriesInfoResponse,
+): List<EpisodeEntity> =
+    info.episodes.flatMap { (season, episodes) ->
+        episodes.mapIndexed { index, episode ->
+            EpisodeEntity(
+                playlistId = playlistId,
+                seriesId = seriesId,
+                episodeId = episode.id.orEmpty(),
+                season = episode.season ?: season,
+                episodeNum = episode.episodeNum ?: (index + 1),
+                title = episode.title?.takeIf { it.isNotBlank() }
+                    ?: "Episode ${episode.episodeNum ?: (index + 1)}",
+                containerExtension = episode.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
+                plot = episode.plot,
+                stillUrl = httpUrl(episode.stillUrl),
+                durationSecs = episode.durationSecs,
+                airDate = episode.airDate,
+                directUrl = episode.directSource?.takeIf { it.startsWith("http", ignoreCase = true) },
+            )
+        }
+    }
+        .filter { it.episodeId.isNotEmpty() }
+        .distinctBy { it.episodeId }
+
+/**
+ * [movie] with the gaps filled from [info]. Only fields the stored row lacks
+ * are filled, so nothing the sync saved is overwritten. The container is
+ * taken from the panel only when the row has none, so the stored extension
+ * and the one playback uses stay the same value.
+ */
+internal fun mergePanelDetails(movie: Movie, info: XtVodInfo): Movie {
+    fun String?.orInfo(value: String?) = this?.takeIf { it.isNotBlank() } ?: value?.takeIf { it.isNotBlank() }
+    return movie.copy(
+        posterUrl = movie.posterUrl ?: httpUrl(info.movieImage),
+        plot = movie.plot.orInfo(info.plot),
+        genre = movie.genre.orInfo(info.genre),
+        releaseDate = movie.releaseDate.orInfo(info.releaseDate),
+        durationSecs = movie.durationSecs ?: info.durationSecs?.takeIf { it > 0 },
+        director = movie.director.orInfo(info.director),
+        actors = movie.actors.orInfo(info.actors),
+        tmdbId = movie.tmdbId.orInfo(info.tmdbId),
+        containerExtension = movie.containerExtension.takeIf { it.isNotBlank() }
+            ?: info.containerExtension?.trim()?.takeIf { it.isNotBlank() }
+            ?: movie.containerExtension,
+    )
 }
 
 /**

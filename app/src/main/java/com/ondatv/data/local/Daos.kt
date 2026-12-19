@@ -62,20 +62,51 @@ data class LanguageCountRow(
 
 @Dao
 interface LiveStreamDao {
+    /**
+     * A page of the whole section. Split from [pageInCategory] rather than one
+     * query with `(:categoryId IS NULL OR categoryId = :categoryId)`: that
+     * nullable OR stops SQLite using either index for the category.
+     * The trailing id makes the order total, so LIMIT/OFFSET pages can
+     * neither repeat nor skip rows that tie on every other key.
+     */
     @Query(
         """
         SELECT * FROM live_streams
         WHERE playlistId = :playlistId
-          AND (:categoryId IS NULL OR categoryId = :categoryId)
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY num IS NULL, num, name
+        ORDER BY num IS NULL, num, name, streamId
         LIMIT :limit OFFSET :offset
         """
     )
     suspend fun page(
         playlistId: Long,
-        categoryId: String?,
+        language: String?,
+        includeUntagged: Boolean,
+        limit: Int,
+        offset: Int,
+    ): List<LiveStreamEntity>
+
+    /**
+     * A page of one category, through the `(playlistId, categoryId)` index.
+     * `+name` keeps SQLite from walking the `(playlistId, name)` index in
+     * order instead and filtering the whole section for the category
+     * (verified with EXPLAIN QUERY PLAN on the v4 schema).
+     */
+    @Query(
+        """
+        SELECT * FROM live_streams
+        WHERE playlistId = :playlistId
+          AND categoryId = :categoryId
+          AND (:language IS NULL OR language = :language
+               OR (:includeUntagged != 0 AND language IS NULL))
+        ORDER BY num IS NULL, num, name, streamId
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun pageInCategory(
+        playlistId: Long,
+        categoryId: String,
         language: String?,
         includeUntagged: Boolean,
         limit: Int,
@@ -93,7 +124,7 @@ interface LiveStreamDao {
           AND categoryId IN (:categoryIds)
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY num IS NULL, num, name
+        ORDER BY num IS NULL, num, name, streamId
         LIMIT :limit OFFSET :offset
         """
     )
@@ -116,20 +147,24 @@ interface LiveStreamDao {
      * The key is spelled out to match `PlaybackKeys` exactly, because
      * favourites store that string and nothing else to join on;
      * `PlaybackKeysTest` pins the format so the two cannot drift apart.
-     * `EXISTS` rather than a join keeps `SELECT *` to this table's columns.
+     *
+     * Driven from `favorites` (a handful of rows, via its playlistId index)
+     * joined to the content table on `(playlistId, streamId)`, the id parsed
+     * back out of the key; the full-key equality then rejects any key that
+     * merely starts with the same digits. The old correlated `EXISTS`
+     * walked every row of the section to find a few favourites.
      */
     @Query(
         """
-        SELECT * FROM live_streams
-        WHERE playlistId = :playlistId
-          AND EXISTS (
-              SELECT 1 FROM favorites
-              WHERE favorites.playlistId = :playlistId
-                AND favorites.mediaKey = 'live:' || live_streams.playlistId || ':' || live_streams.streamId
-          )
-          AND (:language IS NULL OR language = :language
-               OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY num IS NULL, num, name
+        SELECT l.* FROM favorites
+        INNER JOIN live_streams AS l
+            ON l.playlistId = favorites.playlistId
+           AND l.streamId = CAST(substr(favorites.mediaKey, length('live:' || favorites.playlistId || ':') + 1) AS INTEGER)
+           AND favorites.mediaKey = 'live:' || l.playlistId || ':' || l.streamId
+        WHERE favorites.playlistId = :playlistId
+          AND (:language IS NULL OR l.language = :language
+               OR (:includeUntagged != 0 AND l.language IS NULL))
+        ORDER BY l.num IS NULL, l.num, l.name, l.streamId
         LIMIT :limit OFFSET :offset
         """
     )
@@ -146,7 +181,7 @@ interface LiveStreamDao {
         SELECT * FROM live_streams
         WHERE playlistId = :playlistId
           AND (:categoryId IS NULL OR categoryId = :categoryId)
-        ORDER BY num IS NULL, num, name
+        ORDER BY num IS NULL, num, name, streamId
         """
     )
     fun observe(playlistId: Long, categoryId: String?): Flow<List<LiveStreamEntity>>
@@ -166,7 +201,7 @@ interface LiveStreamDao {
         WHERE playlistId = :playlistId AND name LIKE '%' || :query || '%' ESCAPE '\'
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name
+        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name, streamId
         LIMIT :limit
         """
     )
@@ -212,20 +247,51 @@ interface LiveStreamDao {
 
 @Dao
 interface MovieDao {
+    /**
+     * A page of the whole section. Split from [pageInCategory] rather than one
+     * query with `(:categoryId IS NULL OR categoryId = :categoryId)`: that
+     * nullable OR stops SQLite using either index for the category.
+     * The trailing id makes the order total, so LIMIT/OFFSET pages can
+     * neither repeat nor skip rows that tie on every other key.
+     */
     @Query(
         """
         SELECT * FROM movies
         WHERE playlistId = :playlistId
-          AND (:categoryId IS NULL OR categoryId = :categoryId)
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY name
+        ORDER BY name, streamId
         LIMIT :limit OFFSET :offset
         """
     )
     suspend fun page(
         playlistId: Long,
-        categoryId: String?,
+        language: String?,
+        includeUntagged: Boolean,
+        limit: Int,
+        offset: Int,
+    ): List<MovieEntity>
+
+    /**
+     * A page of one category, through the `(playlistId, categoryId)` index.
+     * `+name` keeps SQLite from walking the `(playlistId, name)` index in
+     * order instead and filtering the whole section for the category
+     * (verified with EXPLAIN QUERY PLAN on the v4 schema).
+     */
+    @Query(
+        """
+        SELECT * FROM movies
+        WHERE playlistId = :playlistId
+          AND categoryId = :categoryId
+          AND (:language IS NULL OR language = :language
+               OR (:includeUntagged != 0 AND language IS NULL))
+        ORDER BY +name, streamId
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun pageInCategory(
+        playlistId: Long,
+        categoryId: String,
         language: String?,
         includeUntagged: Boolean,
         limit: Int,
@@ -235,16 +301,15 @@ interface MovieDao {
     /** A page of the favourited movies only; see [LiveStreamDao.favoritePage]. */
     @Query(
         """
-        SELECT * FROM movies
-        WHERE playlistId = :playlistId
-          AND EXISTS (
-              SELECT 1 FROM favorites
-              WHERE favorites.playlistId = :playlistId
-                AND favorites.mediaKey = 'movie:' || movies.playlistId || ':' || movies.streamId
-          )
-          AND (:language IS NULL OR language = :language
-               OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY name
+        SELECT m.* FROM favorites
+        INNER JOIN movies AS m
+            ON m.playlistId = favorites.playlistId
+           AND m.streamId = CAST(substr(favorites.mediaKey, length('movie:' || favorites.playlistId || ':') + 1) AS INTEGER)
+           AND favorites.mediaKey = 'movie:' || m.playlistId || ':' || m.streamId
+        WHERE favorites.playlistId = :playlistId
+          AND (:language IS NULL OR m.language = :language
+               OR (:includeUntagged != 0 AND m.language IS NULL))
+        ORDER BY m.name, m.streamId
         LIMIT :limit OFFSET :offset
         """
     )
@@ -268,7 +333,7 @@ interface MovieDao {
         WHERE playlistId = :playlistId AND name LIKE '%' || :query || '%' ESCAPE '\'
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name
+        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name, streamId
         LIMIT :limit
         """
     )
@@ -305,20 +370,51 @@ interface MovieDao {
 
 @Dao
 interface SeriesDao {
+    /**
+     * A page of the whole section. Split from [pageInCategory] rather than one
+     * query with `(:categoryId IS NULL OR categoryId = :categoryId)`: that
+     * nullable OR stops SQLite using either index for the category.
+     * The trailing id makes the order total, so LIMIT/OFFSET pages can
+     * neither repeat nor skip rows that tie on every other key.
+     */
     @Query(
         """
         SELECT * FROM series
         WHERE playlistId = :playlistId
-          AND (:categoryId IS NULL OR categoryId = :categoryId)
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY name
+        ORDER BY name, seriesId
         LIMIT :limit OFFSET :offset
         """
     )
     suspend fun page(
         playlistId: Long,
-        categoryId: String?,
+        language: String?,
+        includeUntagged: Boolean,
+        limit: Int,
+        offset: Int,
+    ): List<SeriesEntity>
+
+    /**
+     * A page of one category, through the `(playlistId, categoryId)` index.
+     * `+name` keeps SQLite from walking the `(playlistId, name)` index in
+     * order instead and filtering the whole section for the category
+     * (verified with EXPLAIN QUERY PLAN on the v4 schema).
+     */
+    @Query(
+        """
+        SELECT * FROM series
+        WHERE playlistId = :playlistId
+          AND categoryId = :categoryId
+          AND (:language IS NULL OR language = :language
+               OR (:includeUntagged != 0 AND language IS NULL))
+        ORDER BY +name, seriesId
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun pageInCategory(
+        playlistId: Long,
+        categoryId: String,
         language: String?,
         includeUntagged: Boolean,
         limit: Int,
@@ -328,16 +424,15 @@ interface SeriesDao {
     /** A page of the favourited series only; see [LiveStreamDao.favoritePage]. */
     @Query(
         """
-        SELECT * FROM series
-        WHERE playlistId = :playlistId
-          AND EXISTS (
-              SELECT 1 FROM favorites
-              WHERE favorites.playlistId = :playlistId
-                AND favorites.mediaKey = 'series:' || series.playlistId || ':' || series.seriesId
-          )
-          AND (:language IS NULL OR language = :language
-               OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY name
+        SELECT s.* FROM favorites
+        INNER JOIN series AS s
+            ON s.playlistId = favorites.playlistId
+           AND s.seriesId = CAST(substr(favorites.mediaKey, length('series:' || favorites.playlistId || ':') + 1) AS INTEGER)
+           AND favorites.mediaKey = 'series:' || s.playlistId || ':' || s.seriesId
+        WHERE favorites.playlistId = :playlistId
+          AND (:language IS NULL OR s.language = :language
+               OR (:includeUntagged != 0 AND s.language IS NULL))
+        ORDER BY s.name, s.seriesId
         LIMIT :limit OFFSET :offset
         """
     )
@@ -361,7 +456,7 @@ interface SeriesDao {
         WHERE playlistId = :playlistId AND name LIKE '%' || :query || '%' ESCAPE '\'
           AND (:language IS NULL OR language = :language
                OR (:includeUntagged != 0 AND language IS NULL))
-        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name
+        ORDER BY CASE WHEN name LIKE :query || '%' ESCAPE '\' THEN 0 ELSE 1 END, name, seriesId
         LIMIT :limit
         """
     )
@@ -401,18 +496,30 @@ interface EpisodeDao {
     suspend fun clear(playlistId: Long)
 
     /**
-     * Clears cached episodes for [playlistId] while preserving any episode row
-     * currently referenced by `watch_progress` (`episode:<playlistId>:<episodeId>`),
-     * so Continue Watching items remain playable after an Xtream sync.
+     * Clears cached episodes for [playlistId], except every episode of a
+     * series that has at least one episode in `watch_progress`
+     * (`episode:<playlistId>:<episodeId>`).
+     *
+     * Whole series are kept, not just the in-progress rows: the episode list
+     * is served from this cache whenever it is non-empty, so keeping only the
+     * one being watched made the series show that single episode after every
+     * sync. Series nobody is watching are dropped and fetched again on view.
+     *
+     * The subquery is driven from `watch_progress` (playlistId index) into
+     * the `(playlistId, episodeId)` unique index, the id taken back out of
+     * the key.
      */
     @Query(
         """
         DELETE FROM episodes
         WHERE playlistId = :playlistId
-          AND NOT EXISTS (
-              SELECT 1 FROM watch_progress
-              WHERE watch_progress.playlistId = :playlistId
-                AND watch_progress.mediaKey = 'episode:' || episodes.playlistId || ':' || episodes.episodeId
+          AND seriesId NOT IN (
+              SELECT e.seriesId FROM watch_progress AS w
+              INNER JOIN episodes AS e
+                  ON e.playlistId = w.playlistId
+                 AND e.episodeId = substr(w.mediaKey, length('episode:' || w.playlistId || ':') + 1)
+              WHERE w.playlistId = :playlistId
+                AND substr(w.mediaKey, 1, length('episode:' || w.playlistId || ':')) = 'episode:' || w.playlistId || ':'
           )
         """
     )
@@ -421,6 +528,18 @@ interface EpisodeDao {
 
 @Dao
 interface EpgDao {
+    /*
+     * The channel-scoped queries below write `+endMillis` on purpose. The unary
+     * plus disqualifies the `(playlistId, endMillis)` index for that term, so
+     * SQLite uses `(playlistId, channelId, startMillis)` instead of scanning
+     * every programme in the playlist ending after now and temp-sorting them.
+     * EXPLAIN QUERY PLAN on the v4 schema, before → after:
+     *   upcoming: endMillis index + TEMP B-TREE → channel index (playlistId=?
+     *             AND channelId=?), temp sort only for the tie-break terms
+     *   onNow:    endMillis index → channel index (… AND startMillis<?)
+     *   inWindow: endMillis index + TEMP B-TREE → channel index
+     *             (… AND startMillis<?), temp sort only for the last two terms
+     */
     /**
      * Now-and-next for one channel: the programme covering [now] plus what
      * follows. Ordering by `startMillis` first lets the `(playlistId, channelId,
@@ -430,7 +549,7 @@ interface EpgDao {
     @Query(
         """
         SELECT * FROM epg_listings
-        WHERE playlistId = :playlistId AND channelId = :channelId AND endMillis > :now
+        WHERE playlistId = :playlistId AND channelId = :channelId AND +endMillis > :now
         ORDER BY startMillis, endMillis, id
         LIMIT :limit
         """
@@ -443,7 +562,7 @@ interface EpgDao {
         SELECT * FROM epg_listings
         WHERE playlistId = :playlistId
           AND channelId IN (:channelIds)
-          AND startMillis <= :now AND endMillis > :now
+          AND startMillis <= :now AND +endMillis > :now
         """
     )
     suspend fun onNow(playlistId: Long, channelIds: List<String>, now: Long): List<EpgListingEntity>
@@ -461,7 +580,7 @@ interface EpgDao {
         SELECT * FROM epg_listings
         WHERE playlistId = :playlistId
           AND channelId IN (:channelIds)
-          AND endMillis > :fromMillis AND startMillis < :toMillis
+          AND +endMillis > :fromMillis AND startMillis < :toMillis
         ORDER BY channelId, startMillis, endMillis, id
         """
     )

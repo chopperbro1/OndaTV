@@ -225,11 +225,14 @@ class XtreamUrlsTest {
     }
 
     @Test
-    fun `extension with a leading dot is appended verbatim`() {
+    fun `extension is reduced to letters and digits`() {
         val p = playlist("http://host")
-        assertEquals("http://host/live/u/p/42..m3u8", XtreamUrls.live(p, live(), ".m3u8"))
-        assertEquals("http://host/movie/u/p/77..mp4", XtreamUrls.movie(p, movie(ext = ".mp4")))
-        assertEquals("http://host/series/u/p/9001..mkv", XtreamUrls.episode(p, episode(ext = ".mkv")))
+        assertEquals("http://host/live/u/p/42.m3u8", XtreamUrls.live(p, live(), ".m3u8"))
+        assertEquals("http://host/movie/u/p/77.mp4", XtreamUrls.movie(p, movie(ext = ".mp4")))
+        assertEquals("http://host/series/u/p/9001.mkv", XtreamUrls.episode(p, episode(ext = " mkv ")))
+        assertEquals("http://host/movie/u/p/77.mp4", XtreamUrls.movie(p, movie(ext = "m p4")))
+        // Nothing in the extension can reach the query, the fragment or another path.
+        assertEquals("http://host/movie/u/p/77.mp4x", XtreamUrls.movie(p, movie(ext = "mp4?x#/../")))
     }
 
     @Test
@@ -238,14 +241,14 @@ class XtreamUrlsTest {
         assertEquals("http://host/live/u/p/42.", XtreamUrls.live(p, live(), ""))
         assertEquals("http://host/movie/u/p/77.", XtreamUrls.movie(p, movie(ext = "")))
         assertEquals("http://host/series/u/p/9001.", XtreamUrls.episode(p, episode(ext = "")))
+        assertEquals("http://host/movie/u/p/77.", XtreamUrls.movie(p, movie(ext = "..")))
     }
 
     @Test
-    fun `extension with spaces is appended unencoded`() {
+    fun `episode id is percent-encoded as one path segment`() {
         val p = playlist("http://host")
-        assertEquals("http://host/live/u/p/42.m 3u8", XtreamUrls.live(p, live(), "m 3u8"))
-        assertEquals("http://host/movie/u/p/77.m p4", XtreamUrls.movie(p, movie(ext = "m p4")))
-        assertEquals("http://host/series/u/p/9001. mkv ", XtreamUrls.episode(p, episode(ext = " mkv ")))
+        val e = episode().copy(episodeId = "9/../x?y#z")
+        assertEquals("http://host/series/u/p/9%2F..%2Fx%3Fy%23z.mkv", XtreamUrls.episode(p, e))
     }
 
     // --- directUrl -------------------------------------------------------------

@@ -2,6 +2,7 @@ package com.ondatv.data.remote.metadata
 
 import com.ondatv.data.remote.Http
 import com.ondatv.data.remote.await
+import com.ondatv.data.repo.httpUrl
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -184,7 +185,8 @@ class TvdbClient(
             remoteId = id,
             title = name,
             overview = overview?.takeIf { it.isNotBlank() },
-            posterUrl = imageUrl,
+            // Only an http(s) address, scheme lowercased, reaches the loader.
+            posterUrl = httpUrl(imageUrl),
             // TVDB search returns one image, a poster. A backdrop needs the
             // artwork endpoint, which is a second request for something the
             // detail screen can do without.

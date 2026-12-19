@@ -7,8 +7,8 @@ import com.ondatv.data.model.Playlist
 import com.ondatv.data.model.PlaylistKind
 import com.ondatv.data.remote.CatalogException
 import com.ondatv.data.remote.Http
-import com.ondatv.data.remote.await
 import com.ondatv.data.remote.redactErrorText
+import com.ondatv.data.remote.useResponse
 import com.ondatv.data.remote.xtream.XtreamClient
 import com.ondatv.data.remote.xtream.XtreamUrls
 import java.io.IOException
@@ -192,26 +192,24 @@ class PlaylistRepository(
             throw CatalogException("The address is not a valid URL.")
         }
 
-        val response = try {
-            Http.catalog.newCall(request).await()
+        try {
+            Http.catalog.useResponse(request, gate = Http.catalogGate(request)) { res ->
+                if (!res.isSuccessful) {
+                    throw CatalogException("The playlist URL returned HTTP ${res.code}.")
+                }
+                val head = res.body?.source()?.peek()?.readUtf8Line().orEmpty()
+                // A playlist that does not start with #EXTM3U is still accepted if
+                // it begins with a URL — plain M3U is valid and some providers
+                // omit the header — but an HTML error page is rejected here rather
+                // than producing a confusing empty catalogue later.
+                if (head.trimStart().startsWith("<")) {
+                    throw CatalogException(
+                        "That URL returned a web page, not a playlist. Check the link."
+                    )
+                }
+            }
         } catch (e: IOException) {
             throw CatalogException("Could not reach that URL: ${redactErrorText(e.message.orEmpty())}", e)
-        }
-
-        response.use { res ->
-            if (!res.isSuccessful) {
-                throw CatalogException("The playlist URL returned HTTP ${res.code}.")
-            }
-            val head = res.body?.source()?.peek()?.readUtf8Line().orEmpty()
-            // A playlist that does not start with #EXTM3U is still accepted if
-            // it begins with a URL — plain M3U is valid and some providers
-            // omit the header — but an HTML error page is rejected here rather
-            // than producing a confusing empty catalogue later.
-            if (head.trimStart().startsWith("<")) {
-                throw CatalogException(
-                    "That URL returned a web page, not a playlist. Check the link."
-                )
-            }
         }
     }
 

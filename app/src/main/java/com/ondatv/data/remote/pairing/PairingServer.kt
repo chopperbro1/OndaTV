@@ -87,6 +87,13 @@ class PairingServer(
     }
 
     private fun submit(request: Request): Response {
+        // Another site open on the phone must not be able to post here.
+        if (request.isCrossSite) {
+            return Response(
+                "403 Forbidden",
+                pairingFormHtml(error = "Cross-site requests are not allowed."),
+            )
+        }
         val fields = try {
             parseFormBody(request.body)
         } catch (_: IllegalArgumentException) {

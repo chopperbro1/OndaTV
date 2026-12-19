@@ -72,4 +72,24 @@ class TitleCleanerTest {
         // or the lookup silently does nothing.
         assertEquals("1080p", TitleCleaner.clean("1080p"))
     }
+
+    @Test
+    fun `a year that ends the name or is the name is part of the title`() {
+        assertNull(TitleCleaner.year("Blade Runner 2049"))
+        assertNull(TitleCleaner.year("1917"))
+    }
+
+    @Test
+    fun `a bracketed year is preferred`() {
+        assertEquals("2017", TitleCleaner.year("Blade Runner 2049 (2017)"))
+        assertEquals("2019", TitleCleaner.year("1917 (2019)"))
+        assertEquals("2019", TitleCleaner.year("1917 [2019] 1080p"))
+    }
+
+    @Test
+    fun `the last year followed by release junk is the release year`() {
+        assertEquals("2021", TitleCleaner.year("Dune.2021.1080p"))
+        assertEquals("2019", TitleCleaner.year("1917.2019.1080p.BluRay"))
+        assertEquals("2017", TitleCleaner.year("Blade.Runner.2049.2017.2160p"))
+    }
 }

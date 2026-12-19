@@ -93,4 +93,45 @@ class RedactCredentialsTest {
         assertFalse(ex.message.orEmpty().contains("topsecret"))
         assertFalse(ex.message.orEmpty().contains("alsosecret"))
     }
+
+    @Test
+    fun `masks hyphenated parameter names`() {
+        assertEquals(
+            "https://h/a?api-key=••••&access-token=••••&x-api-key=••••&client-secret=••••",
+            redactCredentials("https://h/a?api-key=k1&access-token=t2&x-api-key=k3&client-secret=s4"),
+        )
+    }
+
+    @Test
+    fun `masks secrets after semicolon, comma and fragment boundaries`() {
+        assertEquals(
+            "http://h/a;token=••••;x=1",
+            redactCredentials("http://h/a;token=t1;x=1"),
+        )
+        assertEquals(
+            "https://h/cb#access_token=••••&state=ok",
+            redactCredentials("https://h/cb#access_token=t2&state=ok"),
+        )
+        assertEquals("http://h/a?x=1,password=••••", redactCredentials("http://h/a?x=1,password=p3"))
+        // Names that only end in a secret word stay untouched at the new boundaries too.
+        assertEquals("http://h/a;bypass=1#compass=n", redactCredentials("http://h/a;bypass=1#compass=n"))
+    }
+
+    @Test
+    fun `masks authorization scheme tokens in error text`() {
+        val redacted = redactErrorText("HTTP 401 for Authorization: Bearer eyJhbGciOi.J9-x_y and Basic dXNlcjpwYXNz==")
+        assertFalse(redacted.contains("eyJhbGciOi"))
+        assertFalse(redacted.contains("dXNlcjpwYXNz"))
+        assertTrue(redacted.contains("Bearer ••••"))
+        assertTrue(redacted.contains("Basic ••••"))
+        // Prose is left alone.
+        assertEquals("Basic auth failed", redactErrorText("Basic auth failed"))
+    }
+
+    @Test
+    fun `masks hyphenated names and fragments in error text`() {
+        val redacted = redactErrorText("failed: https://h/x#api-key=K1 (refresh-token=R2)")
+        assertFalse(redacted.contains("K1"))
+        assertFalse(redacted.contains("R2"))
+    }
 }

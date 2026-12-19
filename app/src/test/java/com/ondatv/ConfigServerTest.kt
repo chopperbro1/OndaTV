@@ -395,4 +395,58 @@ class ConfigServerTest {
             answered.countDown()
         }
     }
+
+    @Test
+    fun `unlock and onboarding submit refuse cross-site posts`() {
+        start()
+        val code = server.info.value!!.code
+        val crossSite = send("/unlock", "code=$code", secFetchSite = "cross-site")
+        assertEquals(403, crossSite.status)
+        assertNull(crossSite.cookie)
+        // Not counted as a guess, nor did it use up the code.
+        assertEquals(code, server.info.value!!.code)
+        assertEquals(200, send("/unlock", "code=$code", secFetchSite = "same-origin").status)
+
+        val pairing = PairingServer()
+        try {
+            pairing.start()
+            val info = pairing.info.value
+            assumeTrue("no LAN address", info != null)
+            val form = "serverUrl=http%3A%2F%2Fh&username=u&password=p&code=${info!!.code}"
+            assertEquals(403, send(info.host, info.port, "/submit", form, secFetchSite = "same-site").status)
+            assertNull(pairing.submission.value)
+            assertEquals(200, send(info.host, info.port, "/submit", form, secFetchSite = "none").status)
+            assertNotNull(pairing.submission.value)
+        } finally {
+            pairing.stop()
+        }
+    }
+
+    @Test
+    fun `every page carries the hardening headers`() {
+        start()
+        val info = server.info.value!!
+        httpClient.newCall(Request.Builder().url("http://${info.host}:${info.port}/").build()).execute().use {
+            assertEquals("DENY", it.header("X-Frame-Options"))
+            assertEquals(
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+                it.header("Content-Security-Policy"),
+            )
+            assertEquals("nosniff", it.header("X-Content-Type-Options"))
+            assertEquals("no-referrer", it.header("Referrer-Policy"))
+        }
+    }
+
+    @Test
+    fun `a refusal quoting a bearer token or hyphenated key is masked`() {
+        start()
+        val session = unlock()
+        handler.failure = CatalogException(
+            "Rejected http://h/a?api-key=k-secret with Authorization: Bearer abcdefgh12345"
+        )
+        val reply = sendAuthed("/playlists/add", "kind=M3U&m3uUrl=http%3A%2F%2Fh%2Fl", session)
+        assertEquals(422, reply.status)
+        assertFalse(reply.body.contains("k-secret"))
+        assertFalse(reply.body.contains("abcdefgh12345"))
+    }
 }

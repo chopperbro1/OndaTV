@@ -29,7 +29,17 @@ internal class Request(
     val remoteAddress: String = "",
     /** Lowercased `Sec-Fetch-Site` header, or null if absent. */
     val secFetchSite: String? = null,
-)
+) {
+    /**
+     * True when the browser says this request came from another site.
+     *
+     * Only a header that is present and neither `same-origin` nor `none`
+     * (typed in, or a bookmark) counts; an older browser that sends no
+     * header at all is let through, the code and cookies still applying.
+     */
+    val isCrossSite: Boolean
+        get() = secFetchSite != null && secFetchSite != "same-origin" && secFetchSite != "none"
+}
 
 internal class BadRequest(val status: String) : Exception()
 
@@ -52,9 +62,20 @@ internal class Response(
             // The page can echo what was typed, so it must not be cached.
             "Cache-Control: no-store",
             "Connection: close",
+            // The pages are static forms: no scripts, no frames, nothing
+            // loaded from elsewhere, and no address leaked onward.
+            "X-Frame-Options: DENY",
+            "Content-Security-Policy: $CONTENT_SECURITY_POLICY",
+            "X-Content-Type-Options: nosniff",
+            "Referrer-Policy: no-referrer",
             extraHeader,
         ).joinToString(separator = "\r\n", postfix = "\r\n\r\n")
         return head.toByteArray(Charsets.US_ASCII) + body
+    }
+
+    internal companion object {
+        const val CONTENT_SECURITY_POLICY =
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
     }
 }
 
@@ -86,9 +107,12 @@ internal class LanHttpServer(
     fun start(): LanAddress? = synchronized(lock) {
         if (serverSocket != null) return null
         val host = findLanAddress() ?: return null
-        val socket = try {
-            ServerSocket().apply { bind(InetSocketAddress(host, 0)) }
+        val socket = ServerSocket()
+        try {
+            socket.bind(InetSocketAddress(host, 0))
         } catch (_: IOException) {
+            // Unbound sockets still hold a descriptor.
+            runCatching { socket.close() }
             return null // No phone entry; the on-screen form still works.
         }
         // Several threads because browsers open spare connections and leave
@@ -237,14 +261,14 @@ internal class LanHttpServer(
 
 /**
  * The first private (site-local) IPv4 address of an interface that is up, or
- * null when there is none. Point-to-point interfaces go last: those are VPN
- * tunnels, which often use private addresses too but are not reachable from a
- * phone on the same Wi-Fi.
+ * null when there is none. Point-to-point interfaces are left out entirely:
+ * those are VPN tunnels, which often use private addresses too but are not
+ * reachable from a phone on the same Wi-Fi — and serving the form there
+ * would open it to the far side of the tunnel instead.
  */
 private fun findLanAddress(): String? = try {
     NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        .filter { it.isUp && !it.isLoopback }
-        .sortedBy { it.isPointToPoint }
+        .filter { it.isUp && !it.isLoopback && !it.isPointToPoint }
         .flatMap { it.inetAddresses.toList() }
         .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
         ?.hostAddress

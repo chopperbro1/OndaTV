@@ -24,7 +24,8 @@ import com.ondatv.data.model.Playlist
  * The script is appended *under* the address rather than at the host root,
  * because panels behind a reverse proxy live at addresses such as
  * `http://host:8080/iptv`. The address is otherwise used as given: a query
- * or fragment on it is kept, and the playback extension is appended verbatim.
+ * or fragment on it is kept. The playback id is percent-encoded and the
+ * extension reduced to `[A-Za-z0-9]`.
  * Credentials are percent-encoded in paths: a password containing `/`, `?`
  * or `#` would otherwise point at another URL and fail with a 404
  * indistinguishable from a dead account.
@@ -64,10 +65,20 @@ internal object XtreamUrls {
     fun episode(playlist: Playlist, episode: Episode): String =
         episode.directUrl ?: playback(playlist, "series", episode.episodeId.toString(), episode.containerExtension)
 
-    /** `{server}/{kind}/{user}/{pass}/{id}.{ext}`, by plain concatenation. */
+    /**
+     * `{server}/{kind}/{user}/{pass}/{id}.{ext}`, the server by plain
+     * concatenation. The id is percent-encoded like the credentials, and the
+     * extension is reduced to its letters and digits: both come from the
+     * panel, and a `/`, `?` or `#` in either would point the player at
+     * another URL.
+     */
     private fun playback(playlist: Playlist, kind: String, id: String, ext: String): String =
         "${playlist.normalizedServerUrl}/$kind/${encodeSegment(playlist.username)}/" +
-            "${encodeSegment(playlist.password)}/$id.$ext"
+            "${encodeSegment(playlist.password)}/${encodeSegment(id)}.${sanitizeExtension(ext)}"
+
+    /** [ext] with everything but ASCII letters and digits removed; may be empty. */
+    internal fun sanitizeExtension(ext: String): String =
+        ext.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
 
     /** `{server}/{file}?username=…&password=…[&…]`, keeping the server address's own query and fragment. */
     private fun script(playlist: Playlist, file: String, params: List<Pair<String, String>>): String {

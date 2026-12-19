@@ -47,4 +47,18 @@ class ArtworkUrlTest {
         assertNull(httpUrl("ftp://host/logo.png"))
         assertNull(httpUrl("javascript:alert(1)"))
     }
+
+    @Test
+    fun `refuses every scheme but http and https`() {
+        // Artwork comes from the provider; the image loader would otherwise
+        // read a local file or content provider for it.
+        assertNull(httpUrl("file:///data/data/com.ondatv/databases/onda.db"))
+        assertNull(httpUrl("content://com.example.provider/x"))
+        assertNull(httpUrl("android.resource://com.ondatv/1"))
+        assertNull(httpUrl("javascript:alert(1)"))
+        assertNull(httpUrl("data:image/png;base64,AAAA"))
+        assertNull(httpUrl("ftp://host/logo.png"))
+        assertNull(httpUrl("/sdcard/logo.png"))
+        assertEquals("https://Host/Logo.PNG", httpUrl(" HTTPS://Host/Logo.PNG "))
+    }
 }
