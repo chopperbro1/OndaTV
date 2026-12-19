@@ -37,18 +37,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.ondatv.data.model.EpgListing
 import com.ondatv.data.model.Episode
 import com.ondatv.data.repo.PlaybackKeys
@@ -133,7 +134,11 @@ fun DetailScreen(
                 icon = Icons.Rounded.ErrorOutline,
                 iconTint = OndaLive,
                 action = {
-                    OndaButton(onClick = onBack, variant = OndaButtonVariant.Primary) {
+                    OndaButton(
+                        onClick = onBack,
+                        variant = OndaButtonVariant.Primary,
+                        modifier = Modifier.autoFocus(),
+                    ) {
                         Text("Back")
                     }
                 },
@@ -154,14 +159,20 @@ fun DetailScreen(
  */
 @Composable
 private fun DetailBackdrop(url: String, isBackdropNative: Boolean) {
+    val context = LocalContext.current
+    val request = remember(context, url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(640, 360)
+            .build()
+    }
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
-            model = url,
+            model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(if (isBackdropNative) 0.30f else 0.14f),
+            alpha = if (isBackdropNative) 0.30f else 0.14f,
+            modifier = Modifier.fillMaxSize(),
         )
         Box(Modifier.fillMaxSize().background(OndaScrims.heroHorizontal))
         Box(Modifier.fillMaxSize().background(OndaScrims.heroVertical))
@@ -580,7 +591,10 @@ private fun SeriesDetail(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     contentPadding = PaddingValues(vertical = 6.dp),
                 ) {
-                    items(state.episodesInSelectedSeason, key = { it.episodeId }) { episode ->
+                    itemsIndexed(
+                        items = state.episodesInSelectedSeason,
+                        key = { index, episode -> "${episode.episodeId}#$index" },
+                    ) { _, episode ->
                         val savedMs = state.episodeProgressMs[PlaybackKeys.of(episode)] ?: 0L
                         val durationMs = (episode.durationSecs ?: 0) * 1000L
                         val progress = if (savedMs > 0L && durationMs > 0L) {

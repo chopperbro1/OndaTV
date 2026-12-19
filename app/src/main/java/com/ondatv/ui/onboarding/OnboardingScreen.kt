@@ -110,7 +110,7 @@ fun OnboardingScreen(
         runCatching { firstField.requestFocus() }
     }
 
-    val formMaxWidth = Modifier.fillMaxWidth().widthIn(max = 780.dp)
+    val formMaxWidth = Modifier.widthIn(max = 780.dp).fillMaxWidth()
 
     Box(
         Modifier

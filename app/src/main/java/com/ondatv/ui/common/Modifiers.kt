@@ -5,20 +5,22 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -50,18 +52,15 @@ fun Modifier.focusableCard(
     onFocusChanged: (Boolean) -> Unit,
     enabled: Boolean = true,
     onClick: () -> Unit,
-): Modifier = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    this
-        .onFocusChanged { onFocusChanged(it.isFocused) }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClick = onClick,
-        )
-        .focusable(enabled = enabled, interactionSource = interactionSource)
-}
+): Modifier = this
+    .onFocusChanged { onFocusChanged(it.isFocused) }
+    .clickable(
+        interactionSource = null,
+        indication = null,
+        enabled = enabled,
+        onClick = onClick,
+    )
+    .focusable(enabled = enabled)
 
 /**
  * The focus ring.
@@ -94,14 +93,47 @@ fun Modifier.focusRing(
     restingColor: Color = OndaHairline,
     focusedColor: Color = OndaFocusRing,
 ): Modifier {
-    val ringColor by animateColorAsState(
+    val ringColorState = animateColorAsState(
         targetValue = if (focused) focusedColor else Color.Transparent,
         animationSpec = tween(durationMillis = OndaFocus.durationMillis),
         label = "focusRing",
     )
-    return this
-        .then(if (restingColor != Color.Transparent) border(OndaFocus.hairlineWidth, restingColor, shape) else Modifier)
-        .border(OndaFocus.ringWidth, ringColor, shape)
+    return this.drawWithContent {
+        drawContent()
+        if (restingColor != Color.Transparent) {
+            val strokePx = OndaFocus.hairlineWidth.toPx()
+            val w = size.width - strokePx
+            val h = size.height - strokePx
+            if (w > 0f && h > 0f) {
+                val inset = strokePx / 2f
+                val outline = shape.createOutline(Size(w, h), layoutDirection, this)
+                translate(inset, inset) {
+                    drawOutline(
+                        outline = outline,
+                        color = restingColor,
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
+        }
+        val ringColor = ringColorState.value
+        if (ringColor.alpha > 0f) {
+            val strokePx = OndaFocus.ringWidth.toPx()
+            val w = size.width - strokePx
+            val h = size.height - strokePx
+            if (w > 0f && h > 0f) {
+                val inset = strokePx / 2f
+                val outline = shape.createOutline(Size(w, h), layoutDirection, this)
+                translate(inset, inset) {
+                    drawOutline(
+                        outline = outline,
+                        color = ringColor,
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**

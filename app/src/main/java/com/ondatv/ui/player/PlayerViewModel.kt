@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.ondatv.data.model.ContentKind
 import com.ondatv.data.remote.CATALOG_USER_AGENT
 import com.ondatv.data.remote.Http
+import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.repo.CatalogRepository
 import com.ondatv.data.repo.PlaybackKeys
 import com.ondatv.data.settings.DialogueBoostFlag
@@ -41,12 +42,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/**
+ * Scrubber position and duration for VOD playback.
+ *
+ * Kept separate from [PlayerUiState] so 1-second position ticks recompose only
+ * the visible VOD scrubber instead of the entire player screen and PlayerView.
+ */
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
 data class PlayerUiState(
     val request: PlaybackRequest? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
-    val positionMs: Long = 0,
-    val durationMs: Long = 0,
     val error: String? = null,
     val controlsVisible: Boolean = true,
     /** How the stream's pixels map onto the screen; see [VideoFitMode]. */
@@ -78,6 +88,9 @@ data class PlayerUiState(
 ) {
     /** True when there is nothing to show but a spinner. */
     val isStalled: Boolean get() = isBuffering || isReconnecting
+
+    /** True while active playback or recovery should prevent the screen from sleeping. */
+    val keepAwake: Boolean get() = isPlaying || isBuffering || isReconnecting
 }
 
 /**
@@ -120,6 +133,9 @@ class PlayerViewModel(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
+
     /**
      * The player, as Compose state.
      *
@@ -149,13 +165,25 @@ class PlayerViewModel(
      * The last position known to have been reached while the stream was
      * healthy.
      *
-     * Kept beside [PlayerUiState.positionMs] rather than read from the player
+     * Kept beside [PlaybackProgress.positionMs] rather than read from the player
      * at the moment of failure: an error resets ExoPlayer's own position to
      * zero, so a resume point captured after that silently restarts a film
      * from its beginning. Updated only by healthy polls, so a stall freezes
      * it at the last good value.
      */
     private var lastGoodPositionMs = 0L
+
+    /** Last positive duration observed from the player, for progress snapshots. */
+    private var lastKnownDurationMs = 0L
+
+    /** True between ON_STOP and ON_START; suppresses background reconnects and polling. */
+    private var isBackgrounded = false
+
+    /**
+     * True when a transient failure or active reconnect was interrupted while
+     * backgrounded and should resume once the player returns to the foreground.
+     */
+    private var pendingReconnectOnForeground = false
 
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -177,15 +205,21 @@ class PlayerViewModel(
                 // the course of the night and then dying for good.
                 reconnectJob?.cancel()
                 reconnectJob = null
+                pendingReconnectOnForeground = false
                 _state.update {
                     it.copy(isReconnecting = false, reconnectAttempt = 0, error = null)
                 }
             }
+            val duration = player?.duration?.takeIf { d -> d > 0 }
+            if (duration != null) {
+                lastKnownDurationMs = duration
+                val current = _state.value
+                if (current.request?.isLive != true && current.controlsVisible && !isBackgrounded) {
+                    _progress.update { it.copy(durationMs = duration) }
+                }
+            }
             _state.update {
-                it.copy(
-                    isBuffering = playbackState == Player.STATE_BUFFERING,
-                    durationMs = player?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
-                )
+                it.copy(isBuffering = playbackState == Player.STATE_BUFFERING)
             }
             if (playbackState == Player.STATE_ENDED) {
                 val request = _state.value.request
@@ -203,11 +237,38 @@ class PlayerViewModel(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val request = _state.value.request
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                request?.isLive == true
+            ) {
+                if (!isBackgrounded) {
+                    val exo = player
+                    if (exo != null) {
+                        reconnectJob?.cancel()
+                        reconnectJob = null
+                        pendingReconnectOnForeground = false
+                        _state.update {
+                            it.copy(
+                                error = null,
+                                isBuffering = true,
+                                isReconnecting = false,
+                            )
+                        }
+                        exo.seekToDefaultPosition()
+                        exo.prepare()
+                        exo.playWhenReady = true
+                        return
+                    }
+                }
+                scheduleReconnect()
+                return
+            }
             if (isTransient(error)) {
                 scheduleReconnect()
             } else {
                 reconnectJob?.cancel()
                 reconnectJob = null
+                pendingReconnectOnForeground = false
                 _state.update {
                     it.copy(
                         error = describe(error),
@@ -250,6 +311,12 @@ class PlayerViewModel(
      * how an account gets itself blocked.
      */
     private fun scheduleReconnect() {
+        if (isBackgrounded) {
+            pendingReconnectOnForeground = true
+            reconnectJob?.cancel()
+            reconnectJob = null
+            return
+        }
         if (reconnectJob?.isActive == true) return
         val attempt = _state.value.reconnectAttempt + 1
         if (attempt > MAX_RECONNECT_ATTEMPTS) {
@@ -281,6 +348,10 @@ class PlayerViewModel(
 
         reconnectJob = viewModelScope.launch {
             delay(RECONNECT_BACKOFF_MS[(attempt - 1).coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)])
+            if (isBackgrounded) {
+                pendingReconnectOnForeground = true
+                return@launch
+            }
             val exo = player ?: return@launch
             val request = _state.value.request ?: return@launch
             openWithResume(exo, request.url, request.isLive, resumeAt)
@@ -324,12 +395,15 @@ class PlayerViewModel(
         // would otherwise be reconnected at the beginning, and the next save
         // would overwrite the viewer's resume point with that.
         lastGoodPositionMs = if (request.isLive) 0L else request.startPositionMs.coerceAtLeast(0L)
+        lastKnownDurationMs = 0L
+        _progress.value = PlaybackProgress(positionMs = lastGoodPositionMs, durationMs = 0L)
         loadFavorite(request)
 
         // Read before the player exists, so its first buffer already follows
         // the setting; changes after that reach the processor directly.
         DialogueBoostFlag.enabled.set(settings.currentDialogueBoost())
-        val exo = ExoPlayer.Builder(context, dialogueBoostRenderers(context))
+        val appContext = context.applicationContext
+        val exo = ExoPlayer.Builder(appContext, dialogueBoostRenderers(appContext))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory()))
             .setLoadControl(loadControl(request.isLive))
             // Request media audio focus so playback ducks for system sounds and
@@ -351,11 +425,13 @@ class PlayerViewModel(
                     seekTo(request.startPositionMs)
                 }
                 prepare()
-                playWhenReady = true
+                playWhenReady = !isBackgrounded
             }
 
         player = exo
-        trackPosition()
+        if (!request.isLive && !isBackgrounded) {
+            trackPosition()
+        }
     }
 
     /**
@@ -383,8 +459,9 @@ class PlayerViewModel(
      * passthrough from the next playback; within the current one only the
      * processor's on/off follows it.
      */
-    private fun dialogueBoostRenderers(context: Context): RenderersFactory =
-        object : DefaultRenderersFactory(context) {
+    private fun dialogueBoostRenderers(context: Context): RenderersFactory {
+        val appContext = context.applicationContext
+        return object : DefaultRenderersFactory(appContext) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -393,7 +470,7 @@ class PlayerViewModel(
                 val builder = if (DialogueBoostFlag.enabled.get()) {
                     DefaultAudioSink.Builder()
                 } else {
-                    DefaultAudioSink.Builder(context)
+                    DefaultAudioSink.Builder(appContext)
                 }
                 return builder
                     .setEnableFloatOutput(enableFloatOutput)
@@ -401,7 +478,8 @@ class PlayerViewModel(
                     .setAudioProcessors(arrayOf(DialogueBoostProcessor()))
                     .build()
             }
-        }
+        }.setEnableDecoderFallback(true)
+    }
 
     /**
      * Resolves what favouriting [request] would store, and whether it already
@@ -476,35 +554,57 @@ class PlayerViewModel(
         // into playback does it — and two loops would double-poll the scrubber
         // and double-write progress. One loop at a time.
         positionJob?.cancel()
+        if (_state.value.request?.isLive == true || isBackgrounded) return
         positionJob = viewModelScope.launch {
             var sinceLastSave = 0L
             while (isActive) {
                 val exo = player ?: break
-                // While the stream is down, the player's own position is
-                // meaningless — an error zeroes it, and polling that over the
-                // state would both snap the scrubber back to the start and
-                // leave `retry()` nothing to resume from. So during a stall
-                // nothing is polled, recorded or saved: the last good values
-                // stay on screen exactly where the picture stopped.
-                val stalled = _state.value.let { it.isReconnecting || it.error != null }
-                if (!stalled) {
-                    val position = exo.currentPosition
-                    val duration = exo.duration.takeIf { it > 0 } ?: 0L
-                    if (position > 0) lastGoodPositionMs = position
-                    _state.update { it.copy(positionMs = position, durationMs = duration) }
+                if (!isBackgrounded) {
+                    // While the stream is down, the player's own position is
+                    // meaningless — an error zeroes it, and polling that over the
+                    // state would both snap the scrubber back to the start and
+                    // leave `retry()` nothing to resume from. So during a stall
+                    // nothing is polled, recorded or saved: the last good values
+                    // stay on screen exactly where the picture stopped.
+                    val current = _state.value
+                    val stalled = current.isReconnecting || current.error != null
+                    if (!stalled && current.request?.isLive != true) {
+                        val position = exo.currentPosition
+                        val duration = exo.duration.takeIf { it > 0 } ?: lastKnownDurationMs
+                        if (position > 0) lastGoodPositionMs = position
+                        if (duration > 0) lastKnownDurationMs = duration
+                        if (current.controlsVisible) {
+                            _progress.value = PlaybackProgress(position, duration)
+                        }
 
-                    sinceLastSave += POSITION_POLL_MS
-                    // Written every 10 s rather than every tick: a write per second
-                    // is pointless disk churn, and 10 s is a tolerable amount of
-                    // progress to lose if the box is unplugged.
-                    if (sinceLastSave >= PROGRESS_SAVE_MS) {
-                        sinceLastSave = 0
-                        persistProgress(snapshotProgress())
+                        sinceLastSave += POSITION_POLL_MS
+                        // Written every 10 s rather than every tick: a write per second
+                        // is pointless disk churn, and 10 s is a tolerable amount of
+                        // progress to lose if the box is unplugged.
+                        if (sinceLastSave >= PROGRESS_SAVE_MS) {
+                            sinceLastSave = 0
+                            persistProgress(snapshotProgress())
+                        }
                     }
                 }
                 delay(POSITION_POLL_MS)
             }
         }
+    }
+
+    private fun emitCurrentProgress() {
+        val exo = player ?: return
+        val current = _state.value
+        if (current.request?.isLive == true || isBackgrounded) return
+        val stalled = current.isReconnecting || current.error != null
+        val duration = exo.duration.takeIf { it > 0 } ?: lastKnownDurationMs
+        val position = if (!stalled && exo.currentPosition > 0) {
+            exo.currentPosition
+        } else {
+            lastGoodPositionMs
+        }
+        if (duration > 0) lastKnownDurationMs = duration
+        _progress.value = PlaybackProgress(position, duration)
     }
 
     private class ProgressSnapshot(
@@ -519,7 +619,7 @@ class PlayerViewModel(
         if (request.kind == ContentKind.LIVE) return null
         val exo = player ?: return null
         val duration = exo.duration.takeIf { it > 0 }
-            ?: current.durationMs.takeIf { it > 0 }
+            ?: lastKnownDurationMs.takeIf { it > 0 }
             ?: return null
         val stalled = current.isReconnecting || current.error != null
         val position = if (!stalled && exo.currentPosition > 0) {
@@ -553,9 +653,63 @@ class PlayerViewModel(
      * background or a PiP window is dismissed (`Lifecycle.Event.ON_STOP`).
      */
     fun pauseForBackground() {
+        val hadPendingJob = reconnectJob?.isActive == true
+        val wasReconnecting = hadPendingJob || _state.value.isReconnecting
+        isBackgrounded = true
+        if (wasReconnecting) {
+            pendingReconnectOnForeground = true
+        }
+        reconnectJob?.cancel()
+        reconnectJob = null
+        positionJob?.cancel()
+        positionJob = null
+        if (wasReconnecting) {
+            _state.update {
+                it.copy(
+                    isReconnecting = false,
+                    reconnectAttempt = if (hadPendingJob) (it.reconnectAttempt - 1).coerceAtLeast(0) else it.reconnectAttempt,
+                )
+            }
+        }
         val snapshot = snapshotProgress()
         player?.pause()
         persistProgress(snapshot)
+    }
+
+    /**
+     * Resumes position polling and any deferred reconnect when returning to the
+     * foreground (`Lifecycle.Event.ON_START`).
+     */
+    fun onForeground() {
+        val wasBackgrounded = isBackgrounded
+        isBackgrounded = false
+        if (!wasBackgrounded) return
+        if (player == null) return
+        if (_state.value.request?.isLive != true) {
+            trackPosition()
+            if (_state.value.controlsVisible) emitCurrentProgress()
+        }
+        if (pendingReconnectOnForeground) {
+            pendingReconnectOnForeground = false
+            scheduleReconnect()
+        }
+    }
+
+    fun play() {
+        if (_state.value.isReconnecting || isBackgrounded) return
+        val exo = player ?: return
+        if (exo.playbackState == Player.STATE_IDLE) {
+            if (_state.value.request?.isLive == true) {
+                exo.seekToDefaultPosition()
+            }
+            exo.prepare()
+        }
+        exo.play()
+    }
+
+    fun pause() {
+        if (_state.value.isReconnecting) return
+        player?.pause()
     }
 
     fun togglePlayPause() {
@@ -563,7 +717,7 @@ class PlayerViewModel(
         // it would fight the reconnect's own prepare and playWhenReady.
         if (_state.value.isReconnecting) return
         val exo = player ?: return
-        if (exo.isPlaying) exo.pause() else exo.play()
+        if (exo.isPlaying) pause() else play()
     }
 
     /** Seeks by [deltaMs], clamped so a long press cannot run off the end. */
@@ -572,7 +726,13 @@ class PlayerViewModel(
         if (_state.value.request?.isLive == true) return
         val duration = exo.duration
         val target = (exo.currentPosition + deltaMs).coerceAtLeast(0)
-        exo.seekTo(if (duration > 0) target.coerceAtMost(duration) else target)
+        val clamped = if (duration > 0) target.coerceAtMost(duration) else target
+        exo.seekTo(clamped)
+        lastGoodPositionMs = clamped
+        val knownDuration = duration.takeIf { it > 0 } ?: lastKnownDurationMs
+        if (_state.value.controlsVisible) {
+            _progress.value = PlaybackProgress(clamped, knownDuration)
+        }
     }
 
     /** Adds what is playing to Favorites, or takes it out; an episode means its series. */
@@ -588,6 +748,9 @@ class PlayerViewModel(
 
     fun setControlsVisible(visible: Boolean) {
         _state.update { it.copy(controlsVisible = visible) }
+        if (visible && _state.value.request?.isLive != true) {
+            emitCurrentProgress()
+        }
     }
 
     /** Retries now, at the viewer's request, and restores their six attempts. */
@@ -596,6 +759,12 @@ class PlayerViewModel(
         val exo = player ?: return
         reconnectJob?.cancel()
         reconnectJob = null
+        if (isBackgrounded) {
+            pendingReconnectOnForeground = true
+            _state.update { it.copy(error = null, isReconnecting = false, reconnectAttempt = 0) }
+            return
+        }
+        pendingReconnectOnForeground = false
         _state.update {
             it.copy(
                 error = null,
@@ -623,6 +792,7 @@ class PlayerViewModel(
         reconnectJob = null
         positionJob?.cancel()
         positionJob = null
+        pendingReconnectOnForeground = false
         player?.let {
             it.removeListener(listener)
             it.release()
@@ -632,7 +802,7 @@ class PlayerViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        release()
+        stop()
     }
 
     /**
@@ -642,7 +812,30 @@ class PlayerViewModel(
      * end user nothing. The distinctions that matter in IPTV are: the provider
      * refused us, the stream is gone, or the box cannot decode it.
      */
-    private fun describe(error: PlaybackException): String = when (error.errorCode) {
+    private fun describe(error: PlaybackException): String =
+        describePlaybackError(error.errorCode, error.localizedMessage)
+
+    companion object {
+        private const val POSITION_POLL_MS = 1_000L
+        private const val PROGRESS_SAVE_MS = 10_000L
+
+        /** How many times a dropped stream is picked back up before giving up. */
+        const val MAX_RECONNECT_ATTEMPTS = 6
+
+        /** Backoff per attempt; the last value repeats if it runs out. */
+        private val RECONNECT_BACKOFF_MS =
+            longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 15_000)
+    }
+}
+
+/**
+ * Turns a Media3 error code and message into a viewer-friendly string, with
+ * any embedded URL credentials redacted from fallback messages.
+ */
+internal fun describePlaybackError(errorCode: Int, localizedMessage: String?): String =
+    when (errorCode) {
+        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
+            "Playback fell behind the live broadcast."
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
             "The provider refused this stream. The account may be at its " +
                 "connection limit — try closing other devices."
@@ -658,18 +851,6 @@ class PlayerViewModel(
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
             "The stream's format could not be read."
-        else -> error.localizedMessage ?: "Playback failed."
+        else -> localizedMessage?.takeIf { it.isNotBlank() }?.let(::redactErrorText)
+            ?: "Playback failed."
     }
-
-    companion object {
-        private const val POSITION_POLL_MS = 1_000L
-        private const val PROGRESS_SAVE_MS = 10_000L
-
-        /** How many times a dropped stream is picked back up before giving up. */
-        const val MAX_RECONNECT_ATTEMPTS = 6
-
-        /** Backoff per attempt; the last value repeats if it runs out. */
-        private val RECONNECT_BACKOFF_MS =
-            longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 15_000)
-    }
-}

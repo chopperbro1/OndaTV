@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -33,6 +35,8 @@ import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
 import com.ondatv.ui.theme.OndaRadius
 import com.ondatv.ui.theme.OndaSurfaceElevated
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The panel that points a phone at a page served by this TV, shown during
@@ -46,15 +50,17 @@ internal fun PhoneEntrySection(
     modifier: Modifier = Modifier,
     footer: @Composable ColumnScope.() -> Unit,
 ) {
-    val qrCode = remember(info.url) { qrCodeBitmap(info.url) }
+    val qrCode by produceState<ImageBitmap?>(initialValue = null, key1 = info.url) {
+        value = withContext(Dispatchers.Default) { qrCodeBitmap(info.url) }
+    }
     val cardShape = RoundedCornerShape(OndaRadius.lg)
     val qrFrameShape = RoundedCornerShape(OndaRadius.md)
     val codeShape = RoundedCornerShape(OndaRadius.sm)
 
     Row(
         modifier
-            .fillMaxWidth()
             .widthIn(max = 864.dp)
+            .fillMaxWidth()
             .clip(cardShape)
             .background(OndaSurfaceElevated.copy(alpha = 0.88f))
             .hairlineBorder(OndaAccentBorder.copy(alpha = 0.34f), cardShape)
@@ -62,7 +68,7 @@ internal fun PhoneEntrySection(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (qrCode != null) {
+        qrCode?.let { bitmap ->
             Box(
                 Modifier
                     .clip(qrFrameShape)
@@ -71,7 +77,7 @@ internal fun PhoneEntrySection(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    bitmap = qrCode,
+                    bitmap = bitmap,
                     contentDescription = "QR code for ${info.url}",
                     filterQuality = FilterQuality.None,
                     modifier = Modifier.size(160.dp),

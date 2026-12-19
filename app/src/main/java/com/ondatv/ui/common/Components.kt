@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +49,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -116,14 +117,16 @@ import com.ondatv.ui.theme.OndaSurfaceVariant
  * bouncing or lagging a held D-pad.
  */
 @Composable
-fun focusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): Float {
-    val value by animateFloatAsState(
+private fun rememberFocusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): State<Float> =
+    animateFloatAsState(
         targetValue = if (focused) scale else 1f,
         animationSpec = tween(durationMillis = OndaFocus.durationMillis, easing = FastOutSlowInEasing),
         label = "focusScale",
     )
-    return value
-}
+
+@Composable
+fun focusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): Float =
+    rememberFocusScale(focused, scale).value
 
 /**
  * The lift itself: scale outside, shadow inside.
@@ -131,7 +134,7 @@ fun focusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): Float {
  * The order matters. Drawing the shadow inside the scale means it is
  * rendered once and then scaled with the layer, rather than re-blurred on
  * every frame of the focus animation. In a Compose chain the outer modifier
- * comes first, so `scale` leads and the shadow is drawn inside it.
+ * comes first, so `graphicsLayer` leads and the shadow is drawn inside it.
  */
 @Composable
 fun Modifier.focusLift(
@@ -139,13 +142,20 @@ fun Modifier.focusLift(
     scale: Float = OndaFocus.cardScale,
     elevation: Dp = OndaFocus.cardShadow,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(OndaMetrics.cornerRadius),
-): Modifier = this
-    .scale(focusScale(focused, scale))
-    .shadow(
-        elevation = if (focused) elevation else 0.dp,
-        shape = shape,
-        clip = false,
-    )
+): Modifier {
+    val scaleState = rememberFocusScale(focused, scale)
+    return this
+        .graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+        .shadow(
+            elevation = if (focused) elevation else 0.dp,
+            shape = shape,
+            clip = false,
+        )
+}
 
 /**
  * The scale half of the lift, for a card whose shadow belongs to its artwork.
@@ -156,8 +166,14 @@ fun Modifier.focusLift(
  * and the shadow is attached to the opaque artwork alone.
  */
 @Composable
-fun Modifier.focusLiftScaleOnly(focused: Boolean, scale: Float = OndaFocus.cardScale): Modifier =
-    this.scale(focusScale(focused, scale))
+fun Modifier.focusLiftScaleOnly(focused: Boolean, scale: Float = OndaFocus.cardScale): Modifier {
+    val scaleState = rememberFocusScale(focused, scale)
+    return this.graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
+}
 
 /** The artwork-only shadow that completes [focusLiftScaleOnly]. */
 fun Modifier.artworkShadow(
@@ -601,9 +617,7 @@ fun ChannelCard(
                 .aspectRatio(16f / 9f)
                 .artworkShadow(focused, OndaFocus.cardShadow, shape)
                 .clip(shape)
-                .background(
-                    Brush.verticalGradient(listOf(OndaSurfaceElevated, OndaSurface))
-                )
+                .background(ChannelCardBgBrush)
         ) {
             // A channel logo is usually a transparent PNG with its own padding,
             // so it is fitted rather than cropped — cropping decapitates them.
@@ -724,11 +738,7 @@ fun ArtworkImage(
 
     if (url.isNullOrBlank() || failed) {
         Box(
-            modifier.background(
-                Brush.linearGradient(
-                    listOf(OndaSurfaceVariant, OndaSurface),
-                )
-            ),
+            modifier.background(ArtworkFallbackBrush),
             contentAlignment = Alignment.Center,
         ) {
             if (fallback != null) {
@@ -881,7 +891,7 @@ fun StatusMessage(
 @Composable
 fun LiveBadge(modifier: Modifier = Modifier) {
     val pulse = rememberInfiniteTransition(label = "livePulse")
-    val dotAlpha by pulse.animateFloat(
+    val dotAlphaState = pulse.animateFloat(
         initialValue = 1f,
         targetValue = 0.35f,
         animationSpec = infiniteRepeatable(
@@ -890,20 +900,20 @@ fun LiveBadge(modifier: Modifier = Modifier) {
         ),
         label = "liveDotAlpha",
     )
-    val shape = RoundedCornerShape(OndaRadius.xs)
     Row(
         modifier
-            .clip(shape)
+            .clip(LiveBadgeShape)
             .background(OndaLive)
-            .border(0.5.dp, Color.White.copy(alpha = 0.25f), shape)
+            .border(0.5.dp, Color.White.copy(alpha = 0.25f), LiveBadgeShape)
             .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .size(5.dp)
+                .graphicsLayer { alpha = dotAlphaState.value }
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = dotAlpha))
+                .background(Color.White)
         )
         Spacer(Modifier.width(5.dp))
         Text(
@@ -1046,6 +1056,8 @@ fun TvTextField(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
                     color = OndaOnSurfaceSubtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
@@ -1093,3 +1105,7 @@ fun TvTextField(
         }
     }
 }
+
+private val ChannelCardBgBrush: Brush = Brush.verticalGradient(listOf(OndaSurfaceElevated, OndaSurface))
+private val ArtworkFallbackBrush: Brush = Brush.linearGradient(listOf(OndaSurfaceVariant, OndaSurface))
+private val LiveBadgeShape = RoundedCornerShape(OndaRadius.xs)

@@ -2,6 +2,7 @@ package com.ondatv.ui.player
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
@@ -15,20 +16,19 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +56,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -100,6 +103,7 @@ import com.ondatv.ui.theme.OndaSurface
 import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.Overscan
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Full-screen playback.
@@ -136,10 +140,22 @@ fun PlayerScreen(
 
     // Snapshot read of the activity's PiP flag, so this recomposes on entry/exit.
     val inPip = (context as? MainActivity)?.pictureInPicture == true
+    val supportsPip = remember(context) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    var exiting by remember { mutableStateOf(false) }
+    val exitOnce: () -> Unit = {
+        if (!exiting) {
+            exiting = true
+            onExit()
+        }
+    }
 
     val enterPip: () -> Unit = {
         val activity = context as? ComponentActivity
-        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (activity != null && supportsPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 activity.enterPictureInPictureMode(
                     // Fixed 16:9: Android requires a PiP aspect between 1:2.39
@@ -179,32 +195,34 @@ fun PlayerScreen(
     }
 
     // Pause and save progress when the activity stops (Home pressed, TV slept,
-    // or PiP dismissed). Intentionally ON_STOP rather than ON_PAUSE so PiP
-    // continues playing while visible.
+    // or PiP dismissed), and resume polling / deferred reconnects on ON_START.
+    // Intentionally ON_STOP rather than ON_PAUSE so PiP continues playing
+    // while visible. Final player release lives in PlayerViewModel.onCleared()
+    // so Activity recreation preserves the active decoder and VOD position.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.pauseForBackground()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onForeground()
+                Lifecycle.Event.ON_STOP -> viewModel.pauseForBackground()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(Unit) {
-        onDispose { viewModel.stop() }
-    }
-
-    // Watching television is not inactivity, but nothing in a playing video
-    // looks like a user event to the power service, so the box's screensaver
-    // — and then the screen itself — kicks in on its idle timer mid-film. The
-    // keep-screen-on flag is the documented way to hold the display while a
-    // window is up; it is cleared on leaving the player, so ambient mode
-    // resumes on every other screen.
-    DisposableEffect(Unit) {
+    // Hold the display awake only while actively playing, buffering, or
+    // reconnecting; release it when paused, ended, or errored so ambient mode
+    // and screensaver work normally.
+    val keepAwake = state.keepAwake
+    DisposableEffect(context, keepAwake) {
         val window = (context as? Activity)?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (keepAwake) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
@@ -239,6 +257,7 @@ fun PlayerScreen(
             .focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val isRepeat = event.nativeKeyEvent.repeatCount > 0
                 // An error dialog is up: its buttons own the keys. Back still
                 // leaves — on a TV, Back always means "out" — and every other
                 // press is refused here, because falling through to the play
@@ -247,11 +266,54 @@ fun PlayerScreen(
                 // the dialog.
                 if (state.error != null) {
                     return@onKeyEvent when (event.key) {
-                        Key.Back -> {
-                            onExit()
+                        Key.Back, Key.MediaStop -> {
+                            if (!isRepeat) exitOnce()
                             true
                         }
                         else -> false
+                    }
+                }
+                // Dedicated hardware media keys always act on playback
+                // regardless of whether the transport row has focus or the
+                // overlay is currently hidden.
+                when (event.key) {
+                    Key.MediaPlayPause -> {
+                        if (!isRepeat) {
+                            viewModel.togglePlayPause()
+                            viewModel.setControlsVisible(true)
+                        }
+                        return@onKeyEvent true
+                    }
+                    Key.MediaPlay -> {
+                        if (!isRepeat) {
+                            viewModel.play()
+                            viewModel.setControlsVisible(true)
+                        }
+                        return@onKeyEvent true
+                    }
+                    Key.MediaPause -> {
+                        if (!isRepeat) {
+                            viewModel.pause()
+                            viewModel.setControlsVisible(true)
+                        }
+                        return@onKeyEvent true
+                    }
+                    Key.MediaFastForward -> {
+                        viewModel.seekBy(SEEK_STEP_MS)
+                        viewModel.setControlsVisible(true)
+                        return@onKeyEvent true
+                    }
+                    Key.MediaRewind -> {
+                        viewModel.seekBy(-SEEK_STEP_MS)
+                        viewModel.setControlsVisible(true)
+                        return@onKeyEvent true
+                    }
+                    Key.MediaStop -> {
+                        if (!isRepeat) {
+                            viewModel.pause()
+                            exitOnce()
+                        }
+                        return@onKeyEvent true
                     }
                 }
                 // Any key press brings the controls back first; it does not
@@ -273,7 +335,7 @@ fun PlayerScreen(
                         // that makes a viewer press it four times and end up
                         // somewhere unexpected: on a TV, Back means "out".
                         Key.Back -> {
-                            onExit()
+                            if (!isRepeat) exitOnce()
                             true
                         }
                         else -> false
@@ -290,24 +352,25 @@ fun PlayerScreen(
                     // and several third-party remotes. Leaving it out is why
                     // those remotes appear to have a dead select button in so
                     // many TV apps.
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar,
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        viewModel.togglePlayPause()
-                        viewModel.setControlsVisible(true)
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                        if (!isRepeat) {
+                            viewModel.togglePlayPause()
+                            viewModel.setControlsVisible(true)
+                        }
                         true
                     }
-                    Key.DirectionRight, Key.MediaFastForward -> {
+                    Key.DirectionRight -> {
                         viewModel.seekBy(SEEK_STEP_MS)
                         viewModel.setControlsVisible(true)
                         true
                     }
-                    Key.DirectionLeft, Key.MediaRewind -> {
+                    Key.DirectionLeft -> {
                         viewModel.seekBy(-SEEK_STEP_MS)
                         viewModel.setControlsVisible(true)
                         true
                     }
                     Key.Back -> {
-                        onExit()
+                        if (!isRepeat) exitOnce()
                         true
                     }
                     else -> false
@@ -318,10 +381,7 @@ fun PlayerScreen(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
-                    // The same keep-awake as the window flag, attached to the
-                    // view that actually shows the video, so the flag survives
-                    // even if the window-level one is cleared by a mistake.
-                    keepScreenOn = true
+                    keepScreenOn = false
                     // Letterbox rather than crop: IPTV streams are frequently
                     // mislabelled, and cropping cuts off scoreboards and
                     // subtitles burned into the frame.
@@ -350,6 +410,9 @@ fun PlayerScreen(
             },
             update = { view ->
                 view.player = viewModel.player
+                if (view.keepScreenOn != keepAwake) {
+                    view.keepScreenOn = keepAwake
+                }
                 // Video fit is chosen in Settings. Fill crops; the other two
                 // letterbox, and Square ignores the sample aspect ratio so
                 // scope content that a panel pre-squashed to 16:9 gets its
@@ -457,7 +520,7 @@ fun PlayerScreen(
                         modifier = Modifier.focusRequester(errorFocusRequester),
                     ) { Text("Try again") }
                     OndaButton(
-                        onClick = onExit,
+                        onClick = exitOnce,
                         variant = OndaButtonVariant.Secondary,
                     ) { Text("Back") }
                 }
@@ -492,6 +555,7 @@ fun PlayerScreen(
                 transportRequester = transportRequester,
                 transportFocused = transportFocused,
                 onTransportFocusChanged = { transportFocused = it },
+                supportsPip = supportsPip,
                 onPictureInPicture = enterPip,
             )
         }
@@ -550,6 +614,7 @@ private fun Controls(
     transportRequester: FocusRequester,
     transportFocused: Boolean,
     onTransportFocusChanged: (Boolean) -> Unit,
+    supportsPip: Boolean,
     onPictureInPicture: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -568,23 +633,8 @@ private fun Controls(
                 bottom = Overscan.vertical,
             )
     ) {
-        if (!request.isLive && state.durationMs > 0) {
-            val fraction = (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
-            PlayerScrubber(progress = fraction)
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = formatDuration(state.positionMs),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
-                )
-                Text(
-                    text = formatDuration(state.durationMs),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = OndaOnSurfaceMuted,
-                )
-            }
-            Spacer(Modifier.height(14.dp))
+        if (!request.isLive) {
+            VodScrubberRow(progressFlow = viewModel.progress)
         }
 
         Row(
@@ -626,20 +676,22 @@ private fun Controls(
                         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                         // Match the activation keys TransportButton accepts so
                         // Fire TV / third-party remotes that send Spacebar or
-                        // NumPadEnter instead of OK don't appear broken.
-                        when (event.key) {
-                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar,
-                            Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                                viewModel.toggleFavorite(); true
+                        // NumPadEnter instead of OK don't appear broken. Media*
+                        // keys are excluded so they bubble to the player handler.
+                        if (isButtonActivationKey(event.key)) {
+                            if (event.nativeKeyEvent.repeatCount == 0) {
+                                viewModel.toggleFavorite()
                             }
-                            else -> false
+                            true
+                        } else {
+                            false
                         }
                     },
                 ) {
                     Text(if (state.isFavorite) "★ In Favorites" else "☆ Add to Favorites")
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (supportsPip) {
                 TransportButton(
                     icon = Icons.Rounded.PictureInPictureAlt,
                     label = "Picture in picture",
@@ -669,46 +721,84 @@ private fun Controls(
     }
 }
 
-/** Pill-capped timeline scrubber with a crisp playhead dot. */
+/**
+ * Isolated VOD scrubber + timestamps collector so 1-second progress emissions
+ * recompose only this subtree and never the outer PlayerScreen or PlayerView.
+ */
+@Composable
+private fun VodScrubberRow(progressFlow: StateFlow<PlaybackProgress>) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    if (progress.durationMs <= 0L) return
+    val fraction = (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
+    PlayerScrubber(progress = fraction)
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            text = formatDuration(progress.positionMs),
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+        )
+        Text(
+            text = formatDuration(progress.durationMs),
+            style = MaterialTheme.typography.labelLarge,
+            color = OndaOnSurfaceMuted,
+        )
+    }
+    Spacer(Modifier.height(14.dp))
+}
+
+/** Pill-capped timeline scrubber with a crisp playhead dot drawn in a single Canvas. */
 @Composable
 private fun PlayerScrubber(
     progress: Float,
     modifier: Modifier = Modifier,
 ) {
     val clamped = progress.coerceIn(0f, 1f)
-    BoxWithConstraints(
+    Canvas(
         modifier
             .fillMaxWidth()
-            .height(14.dp),
-        contentAlignment = Alignment.CenterStart,
+            .height(14.dp)
     ) {
-        val thumbSize = 11.dp
-        val trackShape = RoundedCornerShape(50)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(5.dp)
-                .clip(trackShape)
-                .background(Color.White.copy(alpha = 0.24f))
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(clamped)
-                    .height(5.dp)
-                    .clip(trackShape)
-                    .background(OndaAccent)
+        val trackHeight = 5.dp.toPx()
+        val trackTop = (size.height - trackHeight) / 2f
+        val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+        val thumbRadius = 5.5.dp.toPx()
+        val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(0f)
+        val thumbX = thumbRadius + usableWidth * clamped
+        val centerY = size.height / 2f
+
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.24f),
+            topLeft = Offset(0f, trackTop),
+            size = Size(size.width, trackHeight),
+            cornerRadius = corner,
+        )
+        val fillWidth = (size.width * clamped).coerceIn(0f, size.width)
+        if (fillWidth > 0f) {
+            drawRoundRect(
+                color = OndaAccent,
+                topLeft = Offset(0f, trackTop),
+                size = Size(fillWidth, trackHeight),
+                cornerRadius = corner,
             )
         }
-        val thumbOffset = ((maxWidth - thumbSize) * clamped).coerceAtLeast(0.dp)
-        Box(
-            Modifier
-                .offset(x = thumbOffset)
-                .size(thumbSize)
-                .shadow(4.dp, CircleShape, clip = false)
-                .clip(CircleShape)
-                .background(Color.White)
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.30f),
+            radius = thumbRadius + 1.5.dp.toPx(),
+            center = Offset(thumbX, centerY + 1.dp.toPx()),
+        )
+        drawCircle(
+            color = Color.White,
+            radius = thumbRadius,
+            center = Offset(thumbX, centerY),
         )
     }
+}
+
+/** Keys that activate a focused transport or action button; excludes hardware Media* keys. */
+internal fun isButtonActivationKey(key: Key): Boolean = when (key) {
+    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> true
+    else -> false
 }
 
 /**
@@ -751,16 +841,15 @@ private fun TransportButton(
             .focusable(interactionSource = remember { MutableInteractionSource() })
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                // The same activation keys the screen-level handler accepts:
-                // some remotes send Spacebar or a media key where others send
-                // OK, and a button that ignores them looks broken while its
-                // neighbours work.
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar,
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        onClick(); true
+                // Only select/OK/Spacebar activate the focused button so
+                // hardware Media* keys bubble up to the screen-level handler.
+                if (isButtonActivationKey(event.key)) {
+                    if (event.nativeKeyEvent.repeatCount == 0) {
+                        onClick()
                     }
-                    else -> false
+                    true
+                } else {
+                    false
                 }
             },
         contentAlignment = Alignment.Center,

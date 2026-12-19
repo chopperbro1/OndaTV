@@ -1,5 +1,7 @@
 package com.ondatv.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -22,7 +24,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -115,17 +120,23 @@ fun OndaNavHost(container: AppContainer) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) {
+            if (event == Lifecycle.Event.ON_START &&
+                navController.currentDestination?.route != Routes.PLAYER
+            ) {
                 navScope.launch { container.autoSyncIfNeeded() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30 * 60 * 1000L)
-            container.autoSyncIfNeeded()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(30 * 60 * 1000L)
+                if (navController.currentDestination?.route != Routes.PLAYER) {
+                    container.autoSyncIfNeeded()
+                }
+            }
         }
     }
 
@@ -277,7 +288,7 @@ fun OndaNavHost(container: AppContainer) {
                 target = DetailTarget.Channel(playlistId, streamId),
                 handoff = handoff,
                 onPlay = { navController.navigate(Routes.PLAYER) },
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack(entry) },
             )
         }
 
@@ -295,7 +306,7 @@ fun OndaNavHost(container: AppContainer) {
                 target = DetailTarget.MovieTarget(playlistId, streamId),
                 handoff = handoff,
                 onPlay = { navController.navigate(Routes.PLAYER) },
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack(entry) },
             )
         }
 
@@ -313,24 +324,30 @@ fun OndaNavHost(container: AppContainer) {
                 target = DetailTarget.SeriesTarget(playlistId, seriesId),
                 handoff = handoff,
                 onPlay = { navController.navigate(Routes.PLAYER) },
-                onBack = { navController.popBackStack() },
+                onBack = { navController.safePopBackStack(entry) },
             )
         }
 
         composable(
             Routes.PLAYER,
-            enterTransition = { fadeIn(tween(durationMillis = 140, easing = FastOutSlowInEasing)) },
-            exitTransition = { fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) },
-            popEnterTransition = { fadeIn(tween(durationMillis = 140, easing = FastOutSlowInEasing)) },
-            popExitTransition = { fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) },
-        ) {
+            enterTransition = { EnterTransition.None },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = { ExitTransition.None },
+        ) { entry ->
             // Peeked rather than taken: a recomposition of this route must not
             // find the request already consumed and show an error instead of
             // the video. After process death, handoff is empty — pop back
             // instead of leaving the viewer on a dead player.
             val request = handoff.peek()
             if (request == null) {
-                LaunchedEffect(Unit) { navController.popBackStack() }
+                LaunchedEffect(Unit) {
+                    if (navController.previousBackStackEntry != null &&
+                        navController.currentBackStackEntry == entry
+                    ) {
+                        navController.popBackStack()
+                    }
+                }
                 return@composable
             }
             val viewModel: PlayerViewModel = viewModel(
@@ -341,9 +358,23 @@ fun OndaNavHost(container: AppContainer) {
             PlayerScreen(
                 viewModel = viewModel,
                 request = request,
-                onExit = { navController.popBackStack() },
+                onExit = { navController.safePopBackStack(entry) },
             )
         }
+    }
+}
+
+/**
+ * Pops [entry] only when it is still the active, resumed destination and there
+ * is a previous entry to return to, preventing double-Back or held Back from
+ * popping HOME into a blank screen.
+ */
+private fun NavController.safePopBackStack(entry: NavBackStackEntry) {
+    if (previousBackStackEntry != null &&
+        currentBackStackEntry == entry &&
+        entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    ) {
+        popBackStack()
     }
 }
 

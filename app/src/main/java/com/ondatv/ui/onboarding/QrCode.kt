@@ -11,7 +11,7 @@ import com.google.zxing.qrcode.QRCodeWriter
  * scanners need. Null if it cannot be encoded: the QR code is a convenience,
  * and the address is always shown as text as well.
  */
-internal fun qrCodeBitmap(content: String, sizePx: Int = 512): ImageBitmap? = runCatching {
+internal fun qrCodeBitmap(content: String, sizePx: Int = 256): ImageBitmap? = runCatching {
     val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
     val pixels = IntArray(matrix.width * matrix.height) { i ->
         if (matrix.get(i % matrix.width, i / matrix.width)) {
