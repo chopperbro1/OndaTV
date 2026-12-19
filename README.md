@@ -155,4 +155,6 @@ own, and you're responsible for having the right to use it.
   development, including the dialogue boost
 - **Antigravity** (Gemini Neon, Google —
   [google-antigravity](https://github.com/google-antigravity)) — coding,
-  including the onboarding API-key inputs
+  including the onboarding API-key inputs and the audit fixes
+- **DeepSeek V4.1 Flash** ([DeepSeek](https://github.com/deepseek-ai)) — the
+  model behind the Hermes Agent work on the releases, audit and fixes
