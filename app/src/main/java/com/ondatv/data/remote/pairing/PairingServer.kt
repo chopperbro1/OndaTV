@@ -31,8 +31,8 @@ data class PairingInfo(val host: String, val port: Int, val code: String) {
  *    messages can quote the input.
  */
 class PairingServer(
-    /** Wall-clock milliseconds; replaced in tests. */
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Monotonic milliseconds, so a clock correction cannot cut a lockout short; replaced in tests. */
+    private val clock: () -> Long = ::monotonicMillis,
 ) {
 
     private val _info = MutableStateFlow<PairingInfo?>(null)
@@ -78,6 +78,13 @@ class PairingServer(
         } else {
             Response("405 Method Not Allowed", pairingFormHtml(), "Allow: GET")
         }
+        // Where a successful submission is redirected (post/redirect/get), so
+        // a reload of the confirmation does not post the form again.
+        "/done" -> if (request.method == "GET") {
+            Response("200 OK", pairingSuccessHtml())
+        } else {
+            Response("405 Method Not Allowed", pairingFormHtml(), "Allow: GET")
+        }
         "/submit" -> if (request.method == "POST") {
             submit(request)
         } else {
@@ -118,10 +125,10 @@ class PairingServer(
             missingFieldMessage(submission)?.let {
                 return Response("422 Unprocessable Entity", pairingFormHtml(fields, it))
             }
-            _info.value = current.copy(code = generatePairingCode())
+            _info.value = current.copy(code = replacePairingCode(current.code))
             _submission.value = submission
         }
-        return Response("200 OK", pairingSuccessHtml())
+        return seeOther("/done", pairingSuccessHtml())
     }
 
     private fun wrongCode(fields: Map<String, String>) = Response(

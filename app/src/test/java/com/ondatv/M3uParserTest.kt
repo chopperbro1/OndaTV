@@ -195,7 +195,33 @@ class M3uParserTest {
             sequenceOf("""#EXTM3U url-tvg=" http://guide.example/g.xml """"),
             onHeader = { epg = it.epgUrl },
         ) { }
-        assertEquals(" http://guide.example/g.xml ", epg)
+        // The guide address, unlike entry attributes, is a URL and is trimmed.
+        assertEquals("http://guide.example/g.xml", epg)
+    }
+
+    @Test
+    fun `a leading byte-order mark does not hide the header`() {
+        var epg: String? = null
+        val count = M3uParser.parse(
+            sequenceOf(
+                "\uFEFF#EXTM3U url-tvg=\"http://guide.example/g.xml\"",
+                "#EXTINF:-1,Channel",
+                "http://host/1.ts",
+            ),
+            onHeader = { epg = it.epgUrl },
+        ) { }
+        assertEquals("http://guide.example/g.xml", epg)
+        assertEquals(1, count)
+    }
+
+    @Test
+    fun `a comma-separated guide list yields its first http address`() {
+        var epg: String? = null
+        M3uParser.parse(
+            sequenceOf("""#EXTM3U url-tvg="guide.xml, http://a.example/g.xml ,http://b.example/g.xml""""),
+            onHeader = { epg = it.epgUrl },
+        ) { }
+        assertEquals("http://a.example/g.xml", epg)
     }
 
     @Test

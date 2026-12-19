@@ -3,6 +3,15 @@ package com.ondatv.ui.search
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,6 +91,11 @@ fun SearchScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val fieldFocus = remember { FocusRequester() }
 
+    // Typing straight away only on a fresh search. Back from a result, the
+    // query is still there and the viewer is reading results: the field gets
+    // focus, but the keyboard stays closed until OK.
+    val startEditing = remember { state.query.isEmpty() }
+
     LaunchedEffect(playlistId) { viewModel.bind(playlistId) }
     LaunchedEffect(Unit) { runCatching { fieldFocus.requestFocus() } }
 
@@ -94,7 +108,8 @@ fun SearchScreen(
         SearchField(
             value = state.query,
             onValueChange = viewModel::setQuery,
-            modifier = Modifier.focusRequester(fieldFocus),
+            frameRequester = fieldFocus,
+            startEditing = startEditing,
         )
 
         Spacer(Modifier.height(22.dp))
@@ -199,21 +214,40 @@ fun SearchScreen(
     }
 }
 
+/**
+ * The query field, with the same two-stage editing as `TvTextField`: the
+ * D-pad stops on the frame, and OK starts editing, which opens the keyboard.
+ * Back with the keyboard closed stops editing and leaves focus on the frame
+ * rather than dropping it, so the next Back leaves the screen as expected.
+ */
 @Composable
 private fun SearchField(
     value: String,
     onValueChange: (String) -> Unit,
+    frameRequester: FocusRequester,
+    startEditing: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(startEditing) }
+    val fieldRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            withFrameNanos { }
+            if (runCatching { fieldRequester.requestFocus() }.isFailure) editing = false
+        }
+    }
+
     val shape = RoundedCornerShape(OndaRadius.lg)
     val fill by animateColorAsState(
-        targetValue = if (focused) OndaSurfaceElevated else OndaSurface,
+        targetValue = if (focused || editing) OndaSurfaceElevated else OndaSurface,
         animationSpec = tween(OndaFocus.durationMillis),
         label = "searchFill",
     )
     val iconTint by animateColorAsState(
-        targetValue = if (focused) OndaAccent else OndaOnSurfaceMuted,
+        targetValue = if (focused || editing) OndaAccent else OndaOnSurfaceMuted,
         animationSpec = tween(OndaFocus.durationMillis),
         label = "searchIcon",
     )
@@ -224,11 +258,22 @@ private fun SearchField(
             .clip(shape)
             .background(fill)
             .focusRing(
-                focused = focused,
+                focused = focused || editing,
                 shape = shape,
                 restingColor = OndaHairlineStrong,
-                focusedColor = Color.White,
+                focusedColor = if (editing) OndaAccent else Color.White,
             )
+            .focusRequester(frameRequester)
+            .onFocusChanged { focused = it.hasFocus }
+            .onPreviewKeyEvent { event ->
+                // OK on the frame starts editing; while editing, OK reopens a
+                // keyboard that Back has closed.
+                if (event.type == KeyEventType.KeyUp && event.key in SEARCH_OPEN_KEYS) {
+                    if (editing) keyboard?.show() else editing = true
+                }
+                false
+            }
+            .clickable { editing = true }
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -262,9 +307,24 @@ private fun SearchField(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { canFocus = editing }
+                    .focusRequester(fieldRequester)
+                    .onPreviewKeyEvent { event ->
+                        // Back with the keyboard already closed (an open one
+                        // takes Back itself): stop editing, keep focus here.
+                        if (event.key != Key.Back) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) {
+                            editing = false
+                            runCatching { frameRequester.requestFocus() }
+                        }
+                        true
+                    }
                     .dpadFieldEscape()
-                    .onFocusChanged { focused = it.isFocused },
+                    .onFocusChanged { if (!it.isFocused && editing) editing = false },
             )
         }
     }
 }
+
+/** Keys that start editing the search field and open the on-screen keyboard. */
+private val SEARCH_OPEN_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)

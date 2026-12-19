@@ -148,4 +148,23 @@ class XtreamDtosTest {
         // An object with nothing in it is still an answer.
         assertEquals(emptyMap<Int, Any>(), parseSeriesInfo(reader("{}")).episodes)
     }
+
+    @Test
+    fun `stored container extensions are trimmed and default to mp4`() {
+        assertEquals("mkv", com.ondatv.data.repo.containerExtensionOrDefault(" mkv "))
+        assertEquals("mp4", com.ondatv.data.repo.containerExtensionOrDefault("   "))
+        assertEquals("mp4", com.ondatv.data.repo.containerExtensionOrDefault(null))
+
+        val info = parseSeriesInfo(
+            reader(
+                """{"episodes":{"1":[
+                  {"id":"1","container_extension":" mkv ","direct_source":" HTTPS://cdn/x.mkv "},
+                  {"id":"2","container_extension":"  ","direct_source":"rtmp://cdn/y"}
+                ]}}"""
+            )
+        )
+        val rows = com.ondatv.data.repo.episodeRowsFrom(7L, 3, info)
+        assertEquals(listOf("mkv", "mp4"), rows.map { it.containerExtension })
+        assertEquals(listOf("https://cdn/x.mkv", null), rows.map { it.directUrl })
+    }
 }

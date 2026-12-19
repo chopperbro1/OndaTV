@@ -134,4 +134,24 @@ class M3uClassifierTest {
         assertEquals("Show -", info.series)
         assertEquals("- Pilot", info.title)
     }
+
+    @Test
+    fun `classification ignores a Turkish default locale`() {
+        // In tr-TR, "I".lowercase() is a dotless ı, so "/MOVIE/" would not
+        // match "/movie/" and the entry would fall through to live.
+        val saved = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale("tr", "TR"))
+        try {
+            assertEquals(
+                M3uClassifier.Kind.Movie,
+                M3uClassifier.classify(entry("Dune", "http://HOST/MOVIE/U/P/42.MKV")),
+            )
+            assertEquals(
+                M3uClassifier.Kind.Movie,
+                M3uClassifier.classify(entry("Dune", "http://host/x/42", type = "MOVIE")),
+            )
+        } finally {
+            java.util.Locale.setDefault(saved)
+        }
+    }
 }

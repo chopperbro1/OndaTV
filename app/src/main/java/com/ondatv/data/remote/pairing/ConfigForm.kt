@@ -7,6 +7,7 @@ import com.ondatv.data.remote.redactUrlCredentials
 import java.security.SecureRandom
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 /*
  * The pure half of the Settings phone page: what a submitted form means, and
@@ -94,7 +95,7 @@ internal fun originOf(url: String): String {
     val authority = rest.substring(0, rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it })
     val hostPort = authority.substringAfterLast('@')
     if (hostPort.isEmpty()) return ""
-    return "${scheme.lowercase()}://$hostPort"
+    return "${scheme.lowercase(Locale.ROOT)}://$hostPort"
 }
 
 // MARK: - Decisions

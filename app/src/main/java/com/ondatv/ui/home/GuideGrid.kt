@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -151,7 +152,15 @@ fun GuideGrid(
         state.items.mapNotNull { (it as? BrowseItem.Channel)?.stream }
     }
     val windowStart = state.guideWindowStart
-    val now = remember { System.currentTimeMillis() }
+    // Ticks while the guide is on screen, so the now-line, the live
+    // highlight and progress bars keep up with the clock.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(GUIDE_CLOCK_TICK_MS)
+            now = System.currentTimeMillis()
+        }
+    }
     val clockFormat = remember(state.guideClock24Hour) { guideTimeFormat(state.guideClock24Hour) }
 
     // Read only inside GuideDetailsStrip (and written from stable callbacks).
@@ -204,8 +213,12 @@ fun GuideGrid(
         }
     }
 
-    LaunchedEffect(pendingFocus) {
-        if (pendingFocus == null) return@LaunchedEffect
+    // After a page turn the rows hold the old window's programmes until the
+    // new ones land; a cell picked now could be a transient one that is
+    // about to be replaced, taking focus with it. Wait for the real cells.
+    val listingsCurrent = state.guideListingsWindowStart == windowStart
+    LaunchedEffect(pendingFocus, listingsCurrent) {
+        if (pendingFocus == null || !listingsCurrent) return@LaunchedEffect
         // One frame is not always enough for the target cell to be attached
         // (slow first frames on TV hardware); retry briefly instead of
         // silently stranding focus wherever Compose left it.
@@ -227,6 +240,13 @@ fun GuideGrid(
             .collect { lastVisible ->
                 if (lastVisible >= channels.size - 4) onLoadMore()
             }
+    }
+
+    // No guide, so no programme cell to restore focus to: let the section's
+    // tab take it, as an empty section does.
+    val latestOnRestored by rememberUpdatedState(onRestored)
+    LaunchedEffect(state.guideEpgAvailable, restoreTarget) {
+        if (!state.guideEpgAvailable && restoreTarget != null) latestOnRestored(false)
     }
 
     // After the hooks above: the unavailable branch must not change how
@@ -312,7 +332,7 @@ fun GuideGrid(
                         { latestOnNavigate(BrowseDestination.ChannelNow(stream.streamId)) }
                     },
                     onShift = remember(stream.streamId) {
-                        { delta: Long, fromStart: Long ->
+                        { delta: Long, fromStart: Long? ->
                             pendingFocus = stream.streamId to fromStart
                             pendingIsRestore = false
                             latestOnShiftWindow(delta)
@@ -454,7 +474,7 @@ private fun GuideRow(
     onProgrammeFocused: (EpgListing) -> Unit,
     onEmptyFocused: () -> Unit,
     onPlay: () -> Unit,
-    onShift: (Long, Long) -> Unit,
+    onShift: (Long, Long?) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().height(GuideRowHeight)) {
         // Channel label: visual only. Focus lives on the programmes, so a
@@ -516,24 +536,30 @@ private fun GuideRow(
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
             val timelineWidth = maxWidth
-            Row(Modifier.fillMaxSize()) {
+            // Each cell is placed at its programme's own start, not after the
+            // one before it: a short programme widened to the minimum cell
+            // width would otherwise push every later cell right, out of line
+            // with the ruler and past the window's edge.
+            Box(Modifier.fillMaxSize()) {
                 if (cells.isEmpty()) {
                     GuideEmptyCell(
                         modifier = Modifier.fillMaxSize(),
+                        windowStart = windowStart,
                         isTarget = isPendingTarget,
                         cellRequester = cellRequester,
                         onFocused = onEmptyFocused,
                         onClick = onPlay,
+                        onShift = { delta -> onShift(delta, null) },
                     )
                 } else {
-                    var cursor = 0f
                     cells.forEachIndexed { index, cell ->
-                        val gap = cell.startFraction - cursor
-                        if (gap > 0.001f) {
-                            Spacer(Modifier.width(timelineWidth * gap))
-                        }
                         val cellWidth = (timelineWidth * (cell.endFraction - cell.startFraction))
                             .coerceAtLeast(GuideCellMinWidth)
+                            .coerceAtMost(timelineWidth)
+                        // Widened at the right edge, a cell moves left rather
+                        // than hanging off the timeline.
+                        val cellX = (timelineWidth * cell.startFraction)
+                            .coerceAtMost(timelineWidth - cellWidth)
                         // A cell is its programme, not its position: when a
                         // window shift adds or drops cells before this one,
                         // focus and its remembered state must travel with the
@@ -547,7 +573,7 @@ private fun GuideRow(
                                 now = now,
                                 windowStart = windowStart,
                                 clockFormat = clockFormat,
-                                modifier = Modifier.width(cellWidth),
+                                modifier = Modifier.offset(x = cellX).width(cellWidth),
                                 isFirst = index == 0,
                                 isLast = index == cells.lastIndex,
                                 isTarget = isPendingTarget && cell.listing.startMillis == chosenStart,
@@ -557,7 +583,6 @@ private fun GuideRow(
                                 onShift = { delta -> onShift(delta, cell.listing.startMillis) },
                             )
                         }
-                        cursor = cell.endFraction
                     }
                 }
             }
@@ -596,7 +621,6 @@ private fun GuideProgrammeCell(
     // another programme could not carry the old one's border over to it.
     var focused by remember(cell.listing.startMillis) { mutableStateOf(false) }
     val isLive = listing.isLiveAt(now)
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val timeRange = remember(listing.startMillis, listing.endMillis, clockFormat) {
         "${clockFormat.format(listing.startMillis)}–${clockFormat.format(listing.endMillis)}"
     }
@@ -638,24 +662,7 @@ private fun GuideProgrammeCell(
             }
             .focusRing(focused = focused, shape = GuideCellShape, restingColor = restingBorder)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val delta = guideEdgeShiftDelta(
-                    key = event.key,
-                    isFirst = isFirst,
-                    isLast = isLast,
-                    isRtl = isRtl,
-                ) ?: return@onPreviewKeyEvent false
-                // Consumed only for a page turn that will happen; otherwise
-                // the press is left to focus search. Asked of the clock, not
-                // of [now]: that is fixed when the guide opens, and the
-                // window is clamped against the real time.
-                if (!GuideMath.canShift(windowStart, delta, System.currentTimeMillis())) {
-                    return@onPreviewKeyEvent false
-                }
-                onShift(delta)
-                true
-            }
+            .guideShiftKeys(isFirst = isFirst, isLast = isLast, windowStart = windowStart, onShift = onShift)
             .focusableCard(onFocusChanged = { focused = it; if (it) onFocused() }, onClick = onClick),
     ) {
         Column(
@@ -698,6 +705,40 @@ private fun GuideProgrammeCell(
 }
 
 /**
+ * Left/Right at the first or last cell of a row pages the guide window
+ * instead of moving focus. Shared by programme cells and the empty row
+ * placeholder (which is both first and last), so a channel without guide
+ * data does not become a dead end for paging through time.
+ */
+@Composable
+private fun Modifier.guideShiftKeys(
+    isFirst: Boolean,
+    isLast: Boolean,
+    windowStart: Long,
+    onShift: (Long) -> Unit,
+): Modifier {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val delta = guideEdgeShiftDelta(
+            key = event.key,
+            isFirst = isFirst,
+            isLast = isLast,
+            isRtl = isRtl,
+        ) ?: return@onPreviewKeyEvent false
+        // Consumed only for a page turn that will happen; otherwise the press
+        // is left to focus search. Asked of the clock, not of the guide's
+        // `now`, which only ticks every half minute; the window is clamped
+        // against the real time.
+        if (!GuideMath.canShift(windowStart, delta, System.currentTimeMillis())) {
+            return@onPreviewKeyEvent false
+        }
+        onShift(delta)
+        true
+    }
+}
+
+/**
  * Resolves edge-paging shift direction for a programme cell, flipping
  * horizontal keys under RTL layout direction.
  */
@@ -719,10 +760,12 @@ internal fun guideEdgeShiftDelta(
 @Composable
 private fun GuideEmptyCell(
     modifier: Modifier = Modifier,
+    windowStart: Long,
     isTarget: Boolean,
     cellRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    onShift: (Long) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val cellBgState = animateColorAsState(
@@ -742,6 +785,7 @@ private fun GuideEmptyCell(
             .drawBehind { drawRect(cellBgState.value) }
             .focusRing(focused = focused, shape = GuideCellShape, restingColor = OndaHairline)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
+            .guideShiftKeys(isFirst = true, isLast = true, windowStart = windowStart, onShift = onShift)
             .focusableCard(onFocusChanged = { focused = it; if (it) onFocused() }, onClick = onClick),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -755,3 +799,6 @@ private fun GuideEmptyCell(
         )
     }
 }
+
+/** How often the guide's idea of "now" is refreshed while it is on screen. */
+private const val GUIDE_CLOCK_TICK_MS = 30_000L

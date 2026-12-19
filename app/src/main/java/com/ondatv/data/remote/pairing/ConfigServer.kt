@@ -142,8 +142,8 @@ internal class UnlockGuard {
  */
 internal class ConfigServer(
     private val handler: ConfigHandler,
-    /** Wall-clock milliseconds; replaced in tests. */
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Monotonic milliseconds, so a clock correction cannot cut a lockout short; replaced in tests. */
+    private val clock: () -> Long = ::monotonicMillis,
 ) {
 
     private val _info = MutableStateFlow<PairingInfo?>(null)
@@ -151,7 +151,15 @@ internal class ConfigServer(
     /** The address and current code, or null while there is nothing to connect to. */
     val info: StateFlow<PairingInfo?> = _info.asStateFlow()
 
-    private class Session(val token: String, val csrfToken: String)
+    private class Session(val token: String, val csrfToken: String) {
+        /**
+         * The outcome of the last change, shown once by the page a change
+         * redirects to (post/redirect/get), so that reloading that page does
+         * not submit the change again.
+         */
+        @Volatile
+        var notice: Pair<String, String>? = null
+    }
 
     private val lock = Any()
     private val sessions = mutableListOf<Session>()
@@ -195,7 +203,13 @@ internal class ConfigServer(
         }
         if (request.path == "/") {
             return if (request.method == "GET") {
-                Response("200 OK", homePage(session))
+                val notice = session?.notice
+                if (notice != null) {
+                    session.notice = null
+                    Response("200 OK", configSuccessHtml(notice.first, notice.second))
+                } else {
+                    Response("200 OK", homePage(session))
+                }
             } else {
                 Response("405 Method Not Allowed", homePage(session), "Allow: GET")
             }
@@ -282,7 +296,7 @@ internal class ConfigServer(
             val matches = isPairingCodeValid(fields[PairingFields.CODE].orEmpty(), current.code)
             when (unlockGuard.attempt(request.remoteAddress, matches, clock())) {
                 UnlockGuard.Verdict.ACCEPTED -> {
-                    _info.value = current.copy(code = generatePairingCode())
+                    _info.value = current.copy(code = replacePairingCode(current.code))
                     sessions += session
                 }
                 UnlockGuard.Verdict.WRONG -> return wrongCode()
@@ -293,7 +307,9 @@ internal class ConfigServer(
                 UnlockGuard.Verdict.LOCKED_OUT -> return lockedOut()
             }
         }
-        return Response("200 OK", configPage(session), sessionCookieHeader(session.token))
+        // Redirected, so that a reload of the page shown next is a plain GET
+        // and never sends the used code again.
+        return seeOther("/", configPage(session), sessionCookieHeader(session.token))
     }
 
     private fun wrongCode() =
@@ -314,7 +330,7 @@ internal class ConfigServer(
         )
         return attempt(session, rejected = null) {
             handler.applyKeys(tmdb, tvdb)
-            success("Keys saved", "Descriptions are fetched as titles are opened.")
+            success(session, "Keys saved", "Descriptions are fetched as titles are opened.")
         }
     }
 
@@ -324,7 +340,7 @@ internal class ConfigServer(
             is PlaylistForm.Invalid -> refuse(session, form.message, rejected)
             is PlaylistForm.Valid -> attempt(session, rejected) {
                 val load = handler.addPlaylist(form.playlist)
-                success("Playlist added", "\"${form.playlist.name}\" was added. ${describe(load)}")
+                success(session, "Playlist added", "\"${form.playlist.name}\" was added. ${describe(load)}")
             }
         }
     }
@@ -336,7 +352,7 @@ internal class ConfigServer(
             is PlaylistForm.Invalid -> refuse(session, form.message, rejected)
             is PlaylistForm.Valid -> attempt(session, rejected) {
                 val load = handler.updatePlaylist(form.playlist)
-                success("Changes saved", "\"${form.playlist.name}\" was updated. ${describe(load)}")
+                success(session, "Changes saved", "\"${form.playlist.name}\" was updated. ${describe(load)}")
             }
         }
     }
@@ -359,6 +375,7 @@ internal class ConfigServer(
         return attempt(session, rejected = null) {
             handler.activatePlaylist(existing.id)
             success(
+                session,
                 "Opening playlist changed",
                 "OndaTV will open \"${existing.name}\" the next time it starts. " +
                     "To switch right away, choose Open next to it in Settings on the TV.",
@@ -371,8 +388,16 @@ internal class ConfigServer(
         return runBlocking { handler.playlists() }.firstOrNull { it.id == id }
     }
 
-    private fun success(title: String, message: String) =
-        Response("200 OK", configSuccessHtml(title, message))
+    /**
+     * A change went through: redirect to `/`, which shows [title] and
+     * [message] once (post/redirect/get). Not used for a delete, whose answer
+     * may be the last thing the server sends before Settings closes and stops
+     * it, so there would be nothing left to follow the redirect to.
+     */
+    private fun success(session: Session, title: String, message: String): Response {
+        session.notice = title to message
+        return seeOther("/", configSuccessHtml(title, message))
+    }
 
     private fun refuse(session: Session, message: String, rejected: RejectedForm? = null) =
         Response("422 Unprocessable Entity", configPage(session, message, rejected))

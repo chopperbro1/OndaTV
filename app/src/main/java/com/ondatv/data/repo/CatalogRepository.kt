@@ -1,5 +1,6 @@
 package com.ondatv.data.repo
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import com.ondatv.data.local.EpisodeEntity
 import com.ondatv.data.local.LanguageCountRow
@@ -344,19 +345,34 @@ class CatalogRepository(
         }
         if (fraction < 0.01f) return
 
-        db.watchProgress().upsert(
-            WatchProgressEntity(
-                mediaKey = mediaKey,
-                playlistId = playlistId,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                updatedAt = System.currentTimeMillis(),
-                title = title,
-                posterUrl = posterUrl,
-                kind = kind,
+        ignoringRemovedPlaylist(playlistId, Unit) {
+            db.watchProgress().upsert(
+                WatchProgressEntity(
+                    mediaKey = mediaKey,
+                    playlistId = playlistId,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    updatedAt = System.currentTimeMillis(),
+                    title = title,
+                    posterUrl = posterUrl,
+                    kind = kind,
+                )
             )
-        )
+        }
     }
+
+    /**
+     * Runs a write keyed to [playlistId], and treats a foreign-key refusal
+     * because that playlist has been removed (say, while its player was still
+     * open) as a no-op returning [fallback]. Any other failure is rethrown.
+     */
+    private suspend fun <T> ignoringRemovedPlaylist(playlistId: Long, fallback: T, write: suspend () -> T): T =
+        try {
+            write()
+        } catch (e: SQLiteConstraintException) {
+            if (db.playlists().byId(playlistId) != null) throw e
+            fallback
+        }
 
     suspend fun clearProgress(mediaKey: String) = db.watchProgress().delete(mediaKey)
 
@@ -417,14 +433,16 @@ class CatalogRepository(
             db.favorites().remove(mediaKey)
             false
         } else {
-            db.favorites().add(
-                com.ondatv.data.local.FavoriteEntity(
-                    mediaKey = mediaKey,
-                    playlistId = playlistId,
-                    addedAt = System.currentTimeMillis(),
+            ignoringRemovedPlaylist(playlistId, fallback = false) {
+                db.favorites().add(
+                    com.ondatv.data.local.FavoriteEntity(
+                        mediaKey = mediaKey,
+                        playlistId = playlistId,
+                        addedAt = System.currentTimeMillis(),
+                    )
                 )
-            )
-            true
+                true
+            }
         }
     }
 
@@ -551,12 +569,12 @@ internal fun episodeRowsFrom(
                 episodeNum = episode.episodeNum ?: (index + 1),
                 title = episode.title?.takeIf { it.isNotBlank() }
                     ?: "Episode ${episode.episodeNum ?: (index + 1)}",
-                containerExtension = episode.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
+                containerExtension = containerExtensionOrDefault(episode.containerExtension),
                 plot = episode.plot,
                 stillUrl = httpUrl(episode.stillUrl),
                 durationSecs = episode.durationSecs,
                 airDate = episode.airDate,
-                directUrl = episode.directSource?.takeIf { it.startsWith("http", ignoreCase = true) },
+                directUrl = httpUrl(episode.directSource),
             )
         }
     }
@@ -580,9 +598,8 @@ internal fun mergePanelDetails(movie: Movie, info: XtVodInfo): Movie {
         director = movie.director.orInfo(info.director),
         actors = movie.actors.orInfo(info.actors),
         tmdbId = movie.tmdbId.orInfo(info.tmdbId),
-        containerExtension = movie.containerExtension.takeIf { it.isNotBlank() }
-            ?: info.containerExtension?.trim()?.takeIf { it.isNotBlank() }
-            ?: movie.containerExtension,
+        containerExtension = movie.containerExtension.trim().ifEmpty { null }
+            ?: containerExtensionOrDefault(info.containerExtension),
     )
 }
 

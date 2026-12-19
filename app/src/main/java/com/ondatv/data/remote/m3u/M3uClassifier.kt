@@ -4,6 +4,8 @@
 // extended-M3U attributes and Xtream URL conventions.
 package com.ondatv.data.remote.m3u
 
+import java.util.Locale
+
 /**
  * Sorts M3U entries into live channels, movies and series episodes.
  *
@@ -84,9 +86,9 @@ object M3uClassifier {
         val movie = Result(Kind.Movie, "")
         val live = Result(Kind.Live, "")
 
-        if (entry.type?.lowercase() in VOD_TYPE_MARKERS) return movie
+        if (entry.type?.lowercase(Locale.ROOT) in VOD_TYPE_MARKERS) return movie
 
-        val url = entry.url.lowercase()
+        val url = entry.url.lowercase(Locale.ROOT)
         if (VOD_PATH_MARKERS.any { it in url }) return movie
         if (isLiveStreamUrl(url)) return live
         if (extensionOf(url) in VOD_EXTENSIONS) return movie

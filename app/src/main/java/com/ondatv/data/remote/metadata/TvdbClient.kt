@@ -43,13 +43,22 @@ class TvdbClient(
      * site, and only one of those is worth telling the viewer about.
      */
     suspend fun searchSeries(apiKey: String, title: String, year: String?): RemoteMetadata? {
-        val first = runCatching { search(authToken(apiKey), title, year) }
-        first.getOrNull()?.let { return it }
-        val failure = first.exceptionOrNull() ?: return null
-        if (failure !is TokenExpired) throw failure
-
-        invalidateToken()
-        return search(authToken(apiKey), title, year)
+        val used = authToken(apiKey)
+        try {
+            return search(used, title, year)
+        } catch (_: TokenExpired) {
+            // Fall through to one retry with a fresh token.
+        }
+        // Only the token that failed is dropped: a concurrent search may
+        // already have replaced it with a fresh one, which must survive.
+        invalidateToken(used)
+        return try {
+            search(authToken(apiKey), title, year)
+        } catch (_: TokenExpired) {
+            // A token minted a moment ago refused as well: the key itself is
+            // not accepted for search.
+            throw MetadataAuthException("TheTVDB rejected the API key.")
+        }
     }
 
     private suspend fun authToken(apiKey: String): String = tokenLock.withLock {
@@ -61,9 +70,12 @@ class TvdbClient(
         fresh
     }
 
-    private suspend fun invalidateToken() = tokenLock.withLock {
-        token = null
-        tokenForKey = null
+    /** Forgets [failed], if it is still the current token. */
+    private suspend fun invalidateToken(failed: String) = tokenLock.withLock {
+        if (token == failed) {
+            token = null
+            tokenForKey = null
+        }
     }
 
     private suspend fun login(apiKey: String): String = withContext(Dispatchers.IO) {
@@ -93,10 +105,12 @@ class TvdbClient(
     }
 
     private fun parseToken(reader: JsonReader): String? {
+        // An error page or a bare string is "no token", not a crash.
+        if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return null
         var token: String? = null
         reader.beginObject()
         while (reader.hasNext()) {
-            if (reader.nextName() == "data") {
+            if (reader.nextName() == "data" && reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
                 reader.beginObject()
                 while (reader.hasNext()) {
                     if (reader.nextName() == "token") token = reader.nextStringOrNull()

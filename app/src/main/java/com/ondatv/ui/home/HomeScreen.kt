@@ -275,7 +275,11 @@ fun HomeScreen(
                     state.isLoading && state.items.isEmpty() ->
                         StatusMessage(text = "Loading…")
 
-                    state.error != null && state.items.isEmpty() ->
+                    state.error != null && state.items.isEmpty() -> {
+                        // No grid, so no tile to restore to: the tab takes it.
+                        LaunchedEffect(Unit) {
+                            if (restorePending) lastFocus = null
+                        }
                         StatusMessage(
                             text = "Could not load this section",
                             detail = state.error,
@@ -288,6 +292,7 @@ fun HomeScreen(
                                 ) { Text("Refresh catalogue") }
                             },
                         )
+                    }
 
                     // Before the two branches below: the catalogue is fine, so
                     // neither a re-sync nor the language filter is the first
@@ -320,7 +325,10 @@ fun HomeScreen(
                         )
                     }
 
-                    state.items.isEmpty() && state.activeLanguage != null ->
+                    state.items.isEmpty() && state.activeLanguage != null -> {
+                        LaunchedEffect(Unit) {
+                            if (restorePending) lastFocus = null
+                        }
                         StatusMessage(
                             text = "Nothing here in ${languageName(state.activeLanguage)}",
                             detail = "The language filter in Settings leaves nothing to show in this section.",
@@ -332,8 +340,12 @@ fun HomeScreen(
                                 ) { Text("Open Settings") }
                             },
                         )
+                    }
 
-                    state.items.isEmpty() ->
+                    state.items.isEmpty() -> {
+                        LaunchedEffect(Unit) {
+                            if (restorePending) lastFocus = null
+                        }
                         StatusMessage(
                             text = "Nothing here yet",
                             detail = "This section is empty. Refresh the catalogue to fetch it again.",
@@ -345,6 +357,7 @@ fun HomeScreen(
                                 ) { Text("Refresh catalogue") }
                             },
                         )
+                    }
 
                     state.kind == ContentKind.LIVE && state.liveViewMode == LiveViewMode.GUIDE ->
                         GuideGrid(

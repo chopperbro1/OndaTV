@@ -15,15 +15,18 @@ import java.util.TimeZone
  */
 internal object Base64Text {
 
-    private val LOOKS_BASE64 = Regex("^[A-Za-z0-9+/\\r\\n]+={0,2}$")
+    private val LOOKS_BASE64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
 
     fun decode(raw: String?): String? {
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (value.length < 4 || value.length % 4 != 0) return value
-        if (!LOOKS_BASE64.matches(value)) return value
+        // Some panels wrap long base64 at 76 columns; the line breaks are not
+        // part of the data and must not count towards the length check.
+        val compact = if ('\n' in value || '\r' in value) value.filterNot { it == '\n' || it == '\r' } else value
+        if (compact.length < 4 || compact.length % 4 != 0) return value
+        if (!LOOKS_BASE64.matches(compact)) return value
 
         val bytes = try {
-            Base64.decode(value, Base64.DEFAULT)
+            Base64.decode(compact, Base64.DEFAULT)
         } catch (_: IllegalArgumentException) {
             return value
         }

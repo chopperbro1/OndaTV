@@ -1,5 +1,6 @@
 package com.ondatv.data.repo
 
+import android.database.sqlite.SQLiteConstraintException
 import android.util.Log
 import androidx.room.withTransaction
 import com.ondatv.data.local.CategoryEntity
@@ -9,6 +10,7 @@ import com.ondatv.data.local.LiveStreamEntity
 import com.ondatv.data.local.OndaDatabase
 import com.ondatv.data.local.MovieEntity
 import com.ondatv.data.local.SeriesEntity
+import com.ondatv.data.local.toModel
 import com.ondatv.data.model.ContentKind
 import com.ondatv.data.model.Playlist
 import com.ondatv.data.remote.CatalogException
@@ -27,6 +29,7 @@ import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
@@ -78,6 +81,42 @@ internal fun httpUrl(raw: String?): String? {
     }
     return scheme + url.substring(scheme.length)
 }
+
+/**
+ * Whether a stored guide URL was derived from [primary], so it should
+ * follow the playlist when the active address moves to a backup. A blank
+ * guide URL always qualifies; for Xtream the derived `xmltv.php` lives under
+ * the server base — matched on a `/` (or `?`) boundary, so `http://iptv.com`
+ * does not claim `http://iptv.com.epg.net/…` or `http://iptv.com:9000/…` —
+ * and for M3U the header guide is usually on the playlist's own host.
+ */
+internal fun epgTracksPrimary(playlist: Playlist, primary: String): Boolean {
+    val epg = playlist.epgUrl.trim()
+    if (epg.isEmpty()) return true
+    val base = primary.trim().trimEnd('/')
+    if (base.isEmpty()) return false
+    if (playlist.isXtream) {
+        return epg.equals(base, ignoreCase = true) ||
+            epg.startsWith("$base/", ignoreCase = true) ||
+            epg.startsWith("$base?", ignoreCase = true)
+    }
+    val epgHost = hostOf(epg) ?: return false
+    return epgHost.equals(hostOf(primary), ignoreCase = true)
+}
+
+private fun hostOf(url: String): String? = try {
+    URI(url.trim()).host
+} catch (e: URISyntaxException) {
+    null
+}
+
+/**
+ * A panel's `container_extension` trimmed, or `mp4` when it is missing or
+ * blank. Panels send `" mkv "` often enough that the raw value would build
+ * a playback URL ending in whitespace.
+ */
+internal fun containerExtensionOrDefault(raw: String?): String =
+    raw?.trim()?.ifEmpty { null } ?: "mp4"
 
 /**
  * Validates the first non-blank line of an M3U response before clearing any
@@ -177,7 +216,13 @@ class SyncManager(
      */
     private val writeBatch = 500
 
-    suspend fun sync(playlist: Playlist, includeEpg: Boolean = true): SyncState = mutex.withLock {
+    suspend fun sync(target: Playlist, includeEpg: Boolean = true): SyncState = mutex.withLock {
+        // Re-read under the lock: the playlist may have been edited or
+        // removed while this sync waited. A removed one is not synced at all —
+        // its rows would only fail their foreign keys, or be written for a
+        // playlist the viewer no longer has.
+        val playlist = db.playlists().byId(target.id)?.toModel()
+            ?: return@withLock SyncState.Idle.also { _state.value = it }
         _state.value = SyncState.Running("Starting", null)
         try {
             syncWithFailover(playlist)
@@ -202,6 +247,12 @@ class SyncManager(
             _state.value = SyncState.Idle
             throw e
         } catch (e: Exception) {
+            if (e is SQLiteConstraintException && db.playlists().byId(playlist.id) == null) {
+                // Removed part-way through: the foreign keys refused the rest
+                // of the import. Nothing failed that the viewer cares about.
+                Log.i(TAG, "Playlist ${playlist.id} was removed during its sync")
+                return@withLock SyncState.Idle.also { _state.value = it }
+            }
             Log.e(TAG, "Sync failed for playlist ${playlist.id}: ${sanitizeThrowable(e)}")
             SyncState.Failed(e.message?.let(::redactErrorText) ?: "The catalogue could not be loaded.")
                 .also { _state.value = it }
@@ -225,7 +276,9 @@ class SyncManager(
         }
 
         val primary = (if (playlist.isXtream) playlist.serverUrl else playlist.m3uUrl).trim()
-        val candidates = (listOf(primary) + backups).filter { it.isNotEmpty() }.distinct()
+        // Deduplicated ignoring a trailing slash, so `http://a/` listed as a
+        // backup of `http://a` does not retry the primary.
+        val candidates = (listOf(primary) + backups).filter { it.isNotEmpty() }.distinctBy { it.trimEnd('/') }
 
         var lastError: Exception? = null
         for ((index, candidate) in candidates.withIndex()) {
@@ -295,28 +348,6 @@ class SyncManager(
             playlist.isXtream -> syncXtream(playlist)
             else -> syncM3u(playlist)
         }
-    }
-
-    /**
-     * Whether a stored guide URL was derived from [primary], so it should
-     * follow the playlist when the active address moves to a backup. A blank
-     * guide URL always qualifies; for Xtream the derived `xmltv.php` lives under
-     * the server base, and for M3U the header guide is usually on the playlist's
-     * own host.
-     */
-    private fun epgTracksPrimary(playlist: Playlist, primary: String): Boolean {
-        val epg = playlist.epgUrl.trim()
-        if (epg.isEmpty()) return true
-        if (primary.isEmpty()) return false
-        if (playlist.isXtream) return epg.startsWith(primary.trimEnd('/'))
-        val epgHost = hostOf(epg) ?: return false
-        return epgHost.equals(hostOf(primary), ignoreCase = true)
-    }
-
-    private fun hostOf(url: String): String? = try {
-        URI(url).host
-    } catch (e: URISyntaxException) {
-        null
     }
 
     // MARK: - Xtream
@@ -395,7 +426,7 @@ class SyncManager(
                             name = v.name?.trim().orEmpty().ifEmpty { "Movie ${v.streamId}" },
                             posterUrl = httpUrl(v.streamIcon),
                             categoryId = v.categoryId,
-                            containerExtension = v.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4",
+                            containerExtension = containerExtensionOrDefault(v.containerExtension),
                             rating = v.rating,
                             plot = null,
                             genre = null,
@@ -662,7 +693,7 @@ class SyncManager(
             // Deriving from the name rather than a URL keeps every episode of a
             // show under one parent even when the episodes live on different
             // hosts.
-            val seriesKey = kind.series.lowercase()
+            val seriesKey = kind.series.lowercase(Locale.ROOT)
             val seriesId = stableStreamId("series:$seriesKey")
             series.getOrPut(seriesKey) {
                 SeriesEntity(

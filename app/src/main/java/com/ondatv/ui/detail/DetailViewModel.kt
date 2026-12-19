@@ -43,6 +43,10 @@ data class DetailUiState(
     val movie: Movie? = null,
     val series: Series? = null,
     val episodes: List<Episode> = emptyList(),
+    /** True while a series' episode list is being fetched. */
+    val episodesLoading: Boolean = false,
+    /** Why the episode list could not be loaded; the series page itself stays. */
+    val episodesError: String? = null,
     val selectedSeason: Int? = null,
     /** Resume position for the movie, if there is one. */
     val resumeMs: Long = 0,
@@ -152,7 +156,7 @@ class DetailViewModel(
     }
 
     private suspend fun loadChannel(target: DetailTarget.Channel) {
-        val playlist = catalog.playlist(target.playlistId) ?: return
+        val playlist = catalog.playlist(target.playlistId) ?: return playlistGone()
         val channel = catalog.liveStream(target.playlistId, target.streamId)
         if (channel == null) {
             _state.update { it.copy(isLoading = false, error = "This channel is no longer in the catalogue.") }
@@ -173,7 +177,7 @@ class DetailViewModel(
     }
 
     private suspend fun loadMovie(target: DetailTarget.MovieTarget) {
-        val playlist = catalog.playlist(target.playlistId) ?: return
+        val playlist = catalog.playlist(target.playlistId) ?: return playlistGone()
         val movie = catalog.movie(target.playlistId, target.streamId)
         if (movie == null) {
             _state.update { it.copy(isLoading = false, error = "This title is no longer in the catalogue.") }
@@ -207,7 +211,7 @@ class DetailViewModel(
     }
 
     private suspend fun loadSeries(target: DetailTarget.SeriesTarget) {
-        val playlist = catalog.playlist(target.playlistId) ?: return
+        val playlist = catalog.playlist(target.playlistId) ?: return playlistGone()
         val series = catalog.seriesById(target.playlistId, target.seriesId)
         if (series == null) {
             _state.update { it.copy(isLoading = false, error = "This series is no longer in the catalogue.") }
@@ -230,7 +234,22 @@ class DetailViewModel(
         // position rides along, so pressing a half-watched episode resumes it
         // instead of silently starting over — the same rule the movie screen
         // and the Continue Watching row already follow.
-        val episodes = catalog.episodesFor(playlist, target.seriesId)
+        _state.update { it.copy(episodesLoading = true, episodesError = null) }
+        val episodes = try {
+            catalog.episodesFor(playlist, target.seriesId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The series itself is loaded and worth showing; only its episode
+            // section reports the failure.
+            _state.update {
+                it.copy(
+                    episodesLoading = false,
+                    episodesError = e.message?.let(::redactErrorText) ?: "Could not load the episodes.",
+                )
+            }
+            return
+        }
         // One query for the whole list: a long-running show has hundreds of
         // episodes, and a lookup each held the list back by as many queries.
         val saved = catalog.progressFor(episodes.map { PlaybackKeys.of(it) })
@@ -239,12 +258,22 @@ class DetailViewModel(
             key to (saved[key]?.positionMs ?: 0L)
         }
         _state.update {
+            // A reload keeps the season the viewer was on, if it still exists.
+            val seasons = episodes.map { e -> e.season }.toSet()
+            val season = it.selectedSeason?.takeIf { s -> s in seasons } ?: episodes.firstOrNull()?.season
             it.copy(
                 episodes = episodes,
-                selectedSeason = episodes.firstOrNull()?.season,
+                episodesLoading = false,
+                episodesError = null,
+                selectedSeason = season,
                 episodeProgressMs = progress,
             )
         }
+    }
+
+    /** The playlist was removed: say so, rather than spinning on "Loading…" forever. */
+    private fun playlistGone() {
+        _state.update { it.copy(isLoading = false, error = "This playlist no longer exists.") }
     }
 
     /**
