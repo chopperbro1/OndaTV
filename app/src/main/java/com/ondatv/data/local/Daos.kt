@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import com.ondatv.data.model.ContentKind
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +40,14 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun delete(id: Long)
+
+    /**
+     * Writes [playlist] only if its row still exists; returns the number of
+     * rows changed. Unlike [upsert], this can never re-create a playlist that
+     * was deleted in the meantime.
+     */
+    @Update
+    suspend fun updateExisting(playlist: PlaylistEntity): Int
 }
 
 @Dao
@@ -698,4 +707,17 @@ interface MetadataDao {
     /** Used when the viewer changes an API key: the old results may be wrong. */
     @Query("DELETE FROM metadata WHERE source = :source")
     suspend fun clearSource(source: String)
+
+    /**
+     * Drops every cached entry whose key starts with one of the given
+     * prefixes — the `PlaybackKeys` prefixes of a removed playlist.
+     * Prefixes are compared with `substr`, not `LIKE`, so no character in
+     * them acts as a wildcard.
+     */
+    @Query(
+        "DELETE FROM metadata WHERE " +
+            "substr(mediaKey, 1, length(:a)) = :a OR substr(mediaKey, 1, length(:b)) = :b OR " +
+            "substr(mediaKey, 1, length(:c)) = :c OR substr(mediaKey, 1, length(:d)) = :d"
+    )
+    suspend fun deleteWithPrefixes(a: String, b: String, c: String, d: String)
 }

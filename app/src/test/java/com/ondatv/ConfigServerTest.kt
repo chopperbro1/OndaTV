@@ -43,9 +43,12 @@ class ConfigServerTest {
     @After
     fun tearDown() = server.stop()
 
-    private val httpClient = OkHttpClient()
+    // Redirects are followed by hand below, as a browser would: carrying a
+    // session cookie that the redirect itself set.
+    private val httpClient = OkHttpClient.Builder().followRedirects(false).build()
 
-    private class Reply(val status: Int, val body: String, val cookie: String?)
+    /** [redirected]: the POST was answered with a 303 that was then followed. */
+    private class Reply(val status: Int, val body: String, val cookie: String?, val redirected: Boolean = false)
     private class SessionHandle(val cookie: String, val csrf: String)
 
     private fun send(
@@ -66,10 +69,20 @@ class ConfigServerTest {
         }
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             assertEquals("no-store", response.header("Cache-Control"))
+            val setCookie = response.header("Set-Cookie")?.substringBefore(';')
+            if (response.code == 303) {
+                // Post/redirect/get: only a POST is redirected, and always
+                // to a page on this server.
+                assertNotNull(form)
+                val location = response.header("Location")!!
+                assertTrue(location.startsWith("/"))
+                val followed = send(host, port, location, null, setCookie ?: cookie)
+                return Reply(followed.status, followed.body, setCookie ?: followed.cookie, redirected = true)
+            }
             return Reply(
                 response.code,
                 response.body?.string().orEmpty(),
-                response.header("Set-Cookie")?.substringBefore(';'),
+                setCookie,
             )
         }
     }
@@ -168,6 +181,7 @@ class ConfigServerTest {
 
         val reply = send("/unlock", "code=$code")
         assertEquals(200, reply.status)
+        assertTrue(reply.redirected)
         assertTrue(reply.body.contains("Home"))
         assertNotEquals(code, server.info.value!!.code)
         assertEquals(403, send("/unlock", "code=$code").status)
@@ -213,8 +227,13 @@ class ConfigServerTest {
     @Test
     fun `keys reach the app as decisions`() {
         start()
-        val reply = sendAuthed("/keys", "tmdbKey=+abc+&tvdbKey=x&clearTvdb=1", unlock())
+        val session = unlock()
+        val reply = sendAuthed("/keys", "tmdbKey=+abc+&tvdbKey=x&clearTvdb=1", session)
         assertEquals(200, reply.status)
+        // Post/redirect/get: the outcome is shown once, then the normal page.
+        assertTrue(reply.redirected)
+        assertTrue(reply.body.contains("Keys saved"))
+        assertFalse(send("/", cookie = session.cookie).body.contains("Keys saved"))
         assertEquals(listOf("keys abc/"), handler.calls)
         assertFalse(reply.body.contains("abc"))
     }
@@ -254,7 +273,10 @@ class ConfigServerTest {
 
         // Closing the screen stops the server, which must not cost the phone its answer.
         handler.whenAnswered = { server.stop() }
-        assertEquals(200, sendAuthed("/playlists/delete", "id=1&confirm=1", session).status)
+        val deleted = sendAuthed("/playlists/delete", "id=1&confirm=1", session)
+        assertEquals(200, deleted.status)
+        // Answered directly, not redirected: the server may be gone by then.
+        assertFalse(deleted.redirected)
         assertTrue(handler.answered.await(5, TimeUnit.SECONDS))
         assertEquals(listOf("delete 1"), handler.calls)
     }
@@ -302,7 +324,9 @@ class ConfigServerTest {
             assertEquals(200, send(info!!.host, info.port, "/").status)
             assertEquals(403, send(info.host, info.port, "/submit", form).status)
             assertNull(pairing.submission.value)
-            assertEquals(200, send(info.host, info.port, "/submit", form + info.code).status)
+            val accepted = send(info.host, info.port, "/submit", form + info.code)
+            assertEquals(200, accepted.status)
+            assertTrue(accepted.redirected)
             assertNotNull(pairing.submission.value)
             assertNotEquals(info.code, pairing.info.value!!.code)
         } finally {

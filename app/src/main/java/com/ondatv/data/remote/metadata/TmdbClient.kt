@@ -66,13 +66,21 @@ class TmdbClient(
      * enough to be worth not second-guessing. Parsing is done straight off the
      * socket, as everywhere else in this app.
      */
-    private fun parseFirstResult(reader: JsonReader): RemoteMetadata? {
+    internal fun parseFirstResult(reader: JsonReader): RemoteMetadata? {
+        if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return null
         var result: RemoteMetadata? = null
         reader.beginObject()
         while (reader.hasNext()) {
-            if (reader.nextName() == "results") {
+            // `results` may be JSON null on an error reply: no match.
+            if (reader.nextName() == "results" && reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
                 reader.beginArray()
-                if (reader.hasNext()) result = parseMovie(reader)
+                if (reader.hasNext()) {
+                    if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                        result = parseMovie(reader)
+                    } else {
+                        reader.skipValue()
+                    }
+                }
                 while (reader.hasNext()) reader.skipValue()
                 reader.endArray()
             } else {
@@ -95,12 +103,12 @@ class TmdbClient(
         reader.beginObject()
         while (reader.hasNext()) {
             when (reader.nextName()) {
-                "id" -> id = reader.nextInt().toString()
-                "title" -> title = reader.nextString()
+                "id" -> id = reader.nextStringOrNull().orEmpty()
+                "title" -> title = reader.nextStringOrNull().orEmpty()
                 "overview" -> overview = reader.nextStringOrNull()
                 "poster_path" -> posterPath = reader.nextStringOrNull()
                 "backdrop_path" -> backdropPath = reader.nextStringOrNull()
-                "vote_average" -> rating = reader.nextDouble()
+                "vote_average" -> rating = reader.nextDoubleOrNull()
                 "release_date" -> releaseDate = reader.nextStringOrNull()
                 else -> reader.skipValue()
             }
@@ -134,13 +142,28 @@ class TmdbClient(
 }
 
 /** Reads a string, mapping JSON `null` to Kotlin null rather than throwing. */
-internal fun JsonReader.nextStringOrNull(): String? =
-    if (peek() == JsonReader.Token.NULL) {
-        nextNull<String>()
+internal fun JsonReader.nextStringOrNull(): String? = when (peek()) {
+    JsonReader.Token.NULL -> nextNull<String>()
+    // Numbers come back as their literal text, so an integer id reads too.
+    JsonReader.Token.STRING, JsonReader.Token.NUMBER -> nextString()
+    else -> {
+        skipValue()
         null
-    } else {
-        nextString()
     }
+}
+
+/**
+ * Reads a number (or numeric string), mapping JSON `null` and anything that
+ * is not a number to Kotlin null rather than throwing.
+ */
+internal fun JsonReader.nextDoubleOrNull(): Double? = when (peek()) {
+    JsonReader.Token.NUMBER -> nextDouble()
+    JsonReader.Token.STRING -> nextString().trim().toDoubleOrNull()
+    else -> {
+        skipValue()
+        null
+    }
+}
 
 /** The service refused the key, which is the viewer's to fix. */
 class MetadataAuthException(message: String) : Exception(message)

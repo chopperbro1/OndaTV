@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,17 +35,18 @@ import com.ondatv.ui.theme.OndaRadius
 /**
  * Makes a composable a focusable, clickable card.
  *
- * On a TV there is no pointer, so this bundles the three things every card
- * needs and that are easy to get subtly wrong on their own:
+ * On a TV there is no pointer, so this bundles the things every card needs
+ * and that are easy to get subtly wrong on their own:
  *
- *  - [focusable], without which the D-pad skips the element entirely;
- *  - [onFocusChanged], so the card can draw its own highlight;
  *  - [clickable] with no indication — Compose maps DPAD_CENTER and Enter to a
  *    click on the focused element, and the default ripple is a touch idiom
- *    that looks wrong on a ten-foot interface.
- *
- * The order matters: `clickable` must come before `focusable` so the click
- * handler sees the focus the card already has.
+ *    that looks wrong on a ten-foot interface. `clickable` is itself the
+ *    card's focus target (focusable whenever the device is not in touch
+ *    mode, which a D-pad device never is), so no separate `focusable` is
+ *    added: a second, nested focus target would be what the D-pad lands on,
+ *    and the highlight below would then never see `isFocused`;
+ *  - [onFocusChanged], placed before `clickable` so it observes exactly that
+ *    focus target and the card can draw its own highlight.
  */
 fun Modifier.focusableCard(
     onFocusChanged: (Boolean) -> Unit,
@@ -60,7 +60,6 @@ fun Modifier.focusableCard(
         enabled = enabled,
         onClick = onClick,
     )
-    .focusable(enabled = enabled)
 
 /**
  * The focus ring.

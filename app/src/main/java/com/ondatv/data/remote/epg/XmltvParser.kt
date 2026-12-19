@@ -84,12 +84,12 @@ object XmltvParser {
 
                 XmlPullParser.END_TAG -> when (parser.name) {
                     "title" -> {
-                        if (textTarget == "title") title = currentText?.toString()?.trim()
+                        if (textTarget == "title") title = currentText?.toString()?.trim()?.ifEmpty { null }
                         currentText = null
                         textTarget = null
                     }
                     "desc" -> {
-                        if (textTarget == "desc") description = currentText?.toString()?.trim()
+                        if (textTarget == "desc") description = currentText?.toString()?.trim()?.ifEmpty { null }
                         currentText = null
                         textTarget = null
                     }

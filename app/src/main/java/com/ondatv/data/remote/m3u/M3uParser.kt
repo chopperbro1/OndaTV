@@ -72,8 +72,12 @@ object M3uParser {
         var info: ExtInf? = null
         var groupDirective: String? = null
 
+        var first = true
         for (raw in lines) {
-            val line = raw.trim()
+            // A byte-order mark before `#EXTM3U` would otherwise hide the
+            // header (and its guide URL) from the directive match.
+            val line = (if (first) raw.removePrefix("\uFEFF") else raw).trim()
+            first = false
             if (line.isEmpty()) continue
 
             if (line[0] == '#') {
@@ -165,10 +169,23 @@ object M3uParser {
     /** Reads the guide address off an `#EXTM3U` line (the whole line is scanned). */
     fun parseHeader(line: String): M3uHeader {
         val attrs = scanAttributes(line).first
-        val epg = attrs["url-tvg"]?.ifEmpty { null }
+        val raw = attrs["url-tvg"]?.ifEmpty { null }
             ?: attrs["x-tvg-url"]?.ifEmpty { null }
-        return M3uHeader(epgUrl = epg)
+        return M3uHeader(epgUrl = raw?.let(::firstGuideUrl))
     }
+
+    /**
+     * The first `http(s)` address in a guide attribute, which some providers
+     * fill with a comma-separated list (`url-tvg="http://a.xml,http://b.xml"`).
+     * A value with no such address is returned as written.
+     */
+    fun firstGuideUrl(value: String): String =
+        value.split(',')
+            .map { it.trim() }
+            .firstOrNull {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+            ?: value
 
     /**
      * Collects `key="value"` and bare `key=value` attributes from [text].

@@ -8,6 +8,7 @@ import com.ondatv.data.remote.useResponse
 import com.ondatv.data.remote.xtream.LenientJson.readLenientList
 import com.ondatv.data.remote.xtream.LenientJson.readTopLevelList
 import com.ondatv.data.remote.xtream.LenientJson.streamTopLevelList
+import com.squareup.moshi.JsonEncodingException
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -196,19 +197,25 @@ class XtreamClient(
             throw e
         } catch (e: CancellationException) {
             throw e
+        } catch (e: JsonEncodingException) {
+            // Malformed JSON is an IOException subclass in Moshi, but it is a
+            // bad reply, not a broken transfer.
+            throw invalidJson(e)
         } catch (e: IOException) {
             throw CatalogException(
                 "The transfer failed partway through: ${redactErrorText(e.message.orEmpty())}",
                 e,
             )
         } catch (e: Exception) {
-            throw CatalogException(
-                "The server's reply was not valid Xtream JSON. " +
-                    "This usually means the address points at a web page rather than a panel.",
-                e,
-            )
+            throw invalidJson(e)
         }
     }
+
+    private fun invalidJson(e: Exception) = CatalogException(
+        "The server's reply was not valid Xtream JSON. " +
+            "This usually means the address points at a web page rather than a panel.",
+        e,
+    )
 
     /**
      * Marks a failure thrown by a batch sink, so that [read] hands it back

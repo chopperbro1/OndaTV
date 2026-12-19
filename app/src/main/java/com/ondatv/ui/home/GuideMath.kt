@@ -1,6 +1,7 @@
 package com.ondatv.ui.home
 
 import com.ondatv.data.model.EpgListing
+import java.util.TimeZone
 
 /**
  * The arithmetic behind the Live TV guide: which slice of time is on screen,
@@ -27,21 +28,41 @@ object GuideMath {
     const val PAST_MILLIS: Long = 6 * HOUR_MILLIS
     const val FUTURE_MILLIS: Long = 48 * HOUR_MILLIS
 
-    fun floorHour(millis: Long): Long = millis - millis.mod(HOUR_MILLIS)
+    /**
+     * The start of the local hour containing [millis], in [zone]. Local, not
+     * UTC: in a zone half or three-quarters of an hour off UTC (India, Nepal,
+     * parts of Australia) a UTC hour starts at :30 or :45 on the wall clock,
+     * and the guide's columns would be labelled 13:30, 14:30….
+     */
+    fun floorHour(millis: Long, zone: TimeZone = TimeZone.getDefault()): Long {
+        val offset = zone.getOffset(millis).toLong()
+        val local = millis + offset
+        var floored = local - local.mod(HOUR_MILLIS) - offset
+        // Across a DST change the offset can differ by the floored instant;
+        // never return a start after [millis].
+        if (floored > millis) floored -= HOUR_MILLIS
+        return floored
+    }
 
     /**
      * The window the guide opens on: the hour before now, so the current
      * programme sits in the left third with context behind it and the next
      * two hours ahead.
      */
-    fun initialWindowStart(now: Long): Long = floorHour(now) - HOUR_MILLIS
+    fun initialWindowStart(now: Long, zone: TimeZone = TimeZone.getDefault()): Long =
+        floorHour(now, zone) - HOUR_MILLIS
 
     fun windowEnd(start: Long): Long = start + WINDOW_MILLIS
 
     /** Shift [start] by [deltaMillis], clamped to the retained depth. */
-    fun shiftWindow(start: Long, deltaMillis: Long, now: Long): Long {
-        val earliest = floorHour(now) - PAST_MILLIS
-        val latest = floorHour(now) + FUTURE_MILLIS - WINDOW_MILLIS
+    fun shiftWindow(
+        start: Long,
+        deltaMillis: Long,
+        now: Long,
+        zone: TimeZone = TimeZone.getDefault(),
+    ): Long {
+        val earliest = floorHour(now, zone) - PAST_MILLIS
+        val latest = floorHour(now, zone) + FUTURE_MILLIS - WINDOW_MILLIS
         return (start + deltaMillis).coerceIn(earliest, latest)
     }
 
@@ -50,8 +71,12 @@ object GuideMath {
      * of the retained depth, where the guide must let a Left/Right press go
      * rather than swallow it for a page turn that cannot happen.
      */
-    fun canShift(start: Long, deltaMillis: Long, now: Long): Boolean =
-        shiftWindow(start, deltaMillis, now) != start
+    fun canShift(
+        start: Long,
+        deltaMillis: Long,
+        now: Long,
+        zone: TimeZone = TimeZone.getDefault(),
+    ): Boolean = shiftWindow(start, deltaMillis, now, zone) != start
 
     /** Where now falls inside the window as a fraction, or null off-screen. */
     fun nowFraction(now: Long, windowStart: Long): Float? {

@@ -133,6 +133,12 @@ data class BrowseUiState(
      *  so the first focused cell is a programme, not a placeholder. */
     val guideLoaded: Boolean = false,
     /**
+     * The window [guideListings] were loaded for. Differs from
+     * [guideWindowStart] between a page turn and its load landing, while the
+     * rows still hold the previous window's programmes.
+     */
+    val guideListingsWindowStart: Long? = null,
+    /**
      * Generalized live bucket filter (News, Sports, …); null shows every
      * provider category. Selecting a bucket clears the rail selection and
      * vice versa — the two are alternative ways to narrow the same grid.
@@ -295,8 +301,13 @@ class BrowseViewModel(
     fun showAll() = selectCategory(null)
 
     fun refresh() {
-        val playlist = _state.value.playlist ?: return
-        sync.requestSync(playlist)
+        val cached = _state.value.playlist ?: return
+        // The cached copy can be stale (an address rotated to a backup, a
+        // phone edit), so read the stored playlist at the moment of asking.
+        viewModelScope.launch {
+            val playlist = catalog.playlist(cached.id) ?: cached
+            sync.requestSync(playlist)
+        }
     }
 
     fun setLiveViewMode(mode: LiveViewMode) {
@@ -348,6 +359,7 @@ class BrowseViewModel(
                     guideListings = listings,
                     guideEpgAvailable = available,
                     guideLoaded = true,
+                    guideListingsWindowStart = from,
                 )
             }
         }
@@ -428,6 +440,7 @@ class BrowseViewModel(
                 guideListings = emptyMap(),
                 guideEpgAvailable = true,
                 guideLoaded = false,
+                guideListingsWindowStart = null,
             )
         }
         loadPage(replace = true)

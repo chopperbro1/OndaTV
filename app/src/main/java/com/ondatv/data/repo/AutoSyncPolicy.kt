@@ -26,6 +26,10 @@ object AutoSyncPolicy {
 
     fun shouldSync(lastSyncedAt: Long?, guideEndMillis: Long?, now: Long): Boolean {
         if (lastSyncedAt == null) return true
+        // A sync "in the future" means the clock stepped back (a TV box that
+        // booted before NTP, or a manual change): treat it as stale rather
+        // than locking auto-sync out until the clock catches up.
+        if (now < lastSyncedAt) return true
         if (now - lastSyncedAt < MIN_INTERVAL_MILLIS) return false
         val effectiveGuideEnd = guideEndMillis?.coerceAtMost(lastSyncedAt + GUIDE_HORIZON_MILLIS)
         return effectiveGuideEnd == null || effectiveGuideEnd - now < LEAD_MILLIS

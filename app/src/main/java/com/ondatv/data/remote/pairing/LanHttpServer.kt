@@ -11,6 +11,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -18,6 +19,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 internal class LanAddress(val host: String, val port: Int)
+
+/**
+ * Milliseconds from a monotonic clock, for timing lockouts: unlike the wall
+ * clock it cannot be stepped back or forward by a time sync.
+ */
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
+/**
+ * A `303 See Other` to [location] on this server, for the answer to a POST
+ * that changed something (post/redirect/get). [html] is only for a client that
+ * does not follow the redirect.
+ */
+internal fun seeOther(location: String, html: String, extraHeader: String? = null) = Response(
+    "303 See Other",
+    html,
+    listOfNotNull("Location: $location", extraHeader).joinToString("\r\n"),
+)
 
 internal class Request(
     val method: String,
@@ -100,6 +118,13 @@ internal class LanHttpServer(
     private var workers: ThreadPoolExecutor? = null
 
     /**
+     * Connections accepted and not yet finished, queued ones included, so
+     * [stop] can close them: otherwise a stopped server keeps answering on
+     * connections that were already open.
+     */
+    private val openConnections: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+
+    /**
      * Binds a free port on the advertised LAN interface and starts serving.
      * Null, with nothing done, if already running or if the device has no LAN
      * address. May be called again after [stop] to resume on a fresh port.
@@ -133,6 +158,8 @@ internal class LanHttpServer(
         serverSocket = null
         workers?.shutdownNow()
         workers = null
+        for (connection in openConnections) runCatching { connection.close() }
+        openConnections.clear()
     }
 
     private fun acceptLoop(server: ServerSocket, pool: ThreadPoolExecutor) {
@@ -145,9 +172,18 @@ internal class LanHttpServer(
                 if (!server.isClosed) Thread.sleep(ACCEPT_RETRY_MS)
                 continue
             }
+            openConnections += client
+            // stop() may have run between accept() and the line above; its
+            // sweep would then have missed this connection.
+            if (server.isClosed) {
+                openConnections -= client
+                runCatching { client.close() }
+                continue
+            }
             try {
                 pool.execute { serve(client) }
             } catch (_: RejectedExecutionException) {
+                openConnections -= client
                 runCatching { client.close() }
             }
         }
@@ -163,6 +199,7 @@ internal class LanHttpServer(
                         readRequest(
                             BufferedInputStream(it.getInputStream()),
                             remoteAddress = it.inetAddress?.hostAddress.orEmpty(),
+                            socket = it,
                         )
                     )
                 } catch (e: BadRequest) {
@@ -178,17 +215,30 @@ internal class LanHttpServer(
         } catch (_: Exception) {
             // A phone that went away, a timeout or junk input. Only this
             // connection is affected, and nothing is logged (see the class doc).
+        } finally {
+            openConnections -= client
         }
         afterSent?.invoke()
     }
 
-    private fun readRequest(input: InputStream, remoteAddress: String): Request {
+    private fun readRequest(input: InputStream, remoteAddress: String, socket: Socket? = null): Request {
         // The socket timeout covers each read; this covers the whole request,
         // so a client trickling single bytes cannot hold a worker for long.
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS)
         var headerBytes = 0
 
+        // A single blocked read must not outlast the request deadline either:
+        // the read timeout is cut down to what is left of it.
+        fun tightenTimeout() {
+            val leftMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            if (leftMs <= 0) throw SocketTimeoutException()
+            if (socket != null && leftMs < SOCKET_TIMEOUT_MS) {
+                socket.soTimeout = leftMs.toInt().coerceAtLeast(1)
+            }
+        }
+
         fun readLine(): String {
+            tightenTimeout()
             val line = ByteArrayOutputStream()
             while (true) {
                 val byte = input.read()
@@ -217,7 +267,8 @@ internal class LanHttpServer(
             val value = header.substringAfter(':', "").trim()
             when (header.substringBefore(':').trim().lowercase(Locale.ROOT)) {
                 "content-length" -> contentLength = value
-                "cookie" -> cookies = value
+                // Browsers may split cookies over several headers; keep all.
+                "cookie" -> cookies = if (cookies.isEmpty()) value else "$cookies; $value"
                 "sec-fetch-site" -> secFetchSite = value.lowercase(Locale.ROOT)
             }
         }
@@ -231,6 +282,7 @@ internal class LanHttpServer(
             val bytes = ByteArray(length.toInt())
             var read = 0
             while (read < bytes.size) {
+                tightenTimeout()
                 val count = input.read(bytes, read, bytes.size - read)
                 if (count == -1) throw IOException("Connection closed")
                 read += count

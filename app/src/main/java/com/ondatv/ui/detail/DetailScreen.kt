@@ -4,6 +4,16 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -278,15 +288,22 @@ private fun ChannelDetail(
 private fun GuideRow(listing: EpgListing, now: Long, clockFormat: SimpleDateFormat) {
     val isNow = listing.isLiveAt(now)
     val shape = RoundedCornerShape(OndaRadius.md)
+    // Focusable (nothing happens on OK), so the D-pad can walk down the list
+    // and the list scrolls to follow: otherwise everything below the first
+    // screenful could never be seen.
+    var focused by remember { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(if (isNow) OndaSurfaceVariant.copy(alpha = 0.90f) else OndaSurface.copy(alpha = 0.72f))
-            .hairlineBorder(
-                color = if (isNow) OndaLive.copy(alpha = 0.40f) else OndaHairline,
+            .focusRing(
+                focused = focused,
                 shape = shape,
+                restingColor = if (isNow) OndaLive.copy(alpha = 0.40f) else OndaHairline,
             )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,11 +384,12 @@ private fun MovieDetail(
             )
         }
 
+        val scroll = rememberScrollState()
         Column(
             Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
         ) {
             Text(
                 text = movie.name,
@@ -425,54 +443,107 @@ private fun MovieDetail(
 
             val plot = movie.plot?.takeIf { it.isNotBlank() }
             val borrowedPlot = plot == null
-            (plot ?: fetched?.overview)?.let {
+            val description = plot ?: fetched?.overview
+            if (description != null || movie.director != null || movie.actors != null) {
                 Spacer(Modifier.height(22.dp))
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = OndaOnSurfaceSecondary,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (borrowedPlot) {
-                    Spacer(Modifier.height(8.dp))
-                    // Credited because TMDB's terms ask that it be, and
-                    // because a viewer should know the description did not
-                    // come from the stream they are about to watch.
-                    Text(
-                        text = "Description from The Movie Database",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = OndaOnSurfaceMuted.copy(alpha = 0.72f),
-                    )
+                ReadableTextBlock(scroll) { expanded ->
+                    description?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = OndaOnSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (borrowedPlot) {
+                            Spacer(Modifier.height(8.dp))
+                            // Credited because TMDB's terms ask that it be, and
+                            // because a viewer should know the description did not
+                            // come from the stream they are about to watch.
+                            Text(
+                                text = "Description from The Movie Database",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OndaOnSurfaceMuted.copy(alpha = 0.72f),
+                            )
+                        }
+                    }
+
+                    if (movie.director != null || movie.actors != null) {
+                        Spacer(Modifier.height(18.dp))
+                        OndaDivider()
+                        Spacer(Modifier.height(14.dp))
+                    }
+
+                    movie.director?.let {
+                        Text(
+                            text = "Director: $it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OndaOnSurfaceMuted,
+                        )
+                    }
+                    movie.actors?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Cast: $it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OndaOnSurfaceMuted,
+                            // The whole cast once the viewer has moved here to read it.
+                            maxLines = if (expanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-            }
-
-            if (movie.director != null || movie.actors != null) {
-                Spacer(Modifier.height(18.dp))
-                OndaDivider()
-                Spacer(Modifier.height(14.dp))
-            }
-
-            movie.director?.let {
-                Text(
-                    text = "Director: $it",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OndaOnSurfaceMuted,
-                )
-            }
-            movie.actors?.let {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Cast: $it",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OndaOnSurfaceMuted,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
 }
+
+/**
+ * The plot and credits of a movie as one focusable block, so the D-pad can
+ * reach text that runs below the screen. While it has focus, Down and Up
+ * scroll [scroll] (the page) a step at a time; at either end they move
+ * focus on as usual. Its content is told when it is focused, to show
+ * anything it shortens in full.
+ */
+@Composable
+private fun ReadableTextBlock(
+    scroll: androidx.compose.foundation.ScrollState,
+    content: @Composable (expanded: Boolean) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(OndaRadius.md)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .focusRing(focused = focused, shape = shape, restingColor = Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionDown -> if (scroll.canScrollForward) {
+                        scope.launch { scroll.animateScrollBy(TEXT_SCROLL_STEP_PX) }
+                        true
+                    } else {
+                        false
+                    }
+                    Key.DirectionUp -> if (scroll.value > 0) {
+                        scope.launch { scroll.animateScrollBy(-TEXT_SCROLL_STEP_PX) }
+                        true
+                    } else {
+                        false
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+    ) {
+        content(focused)
+    }
+}
+
+private const val TEXT_SCROLL_STEP_PX = 240f
 
 @Composable
 private fun SeriesDetail(
@@ -549,15 +620,33 @@ private fun SeriesDetail(
                 }
                 Spacer(Modifier.height(14.dp))
                 // Above the season and episode rows, so Up from the episodes reaches it.
-                FavoriteButton(state.isFavorite, viewModel::toggleFavorite)
+                // Takes focus while there are no episodes to focus — loading,
+                // failed or none listed — so the remote is never left dead.
+                FavoriteButton(
+                    state.isFavorite,
+                    viewModel::toggleFavorite,
+                    modifier = if (state.episodes.isEmpty()) Modifier.autoFocus() else Modifier,
+                )
             }
         }
 
         Spacer(Modifier.height(20.dp))
 
         when {
-            state.episodes.isEmpty() -> Text(
+            state.episodes.isEmpty() && state.episodesError != null -> Text(
+                text = "Could not load the episodes. ${state.episodesError}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = OndaOnSurfaceMuted,
+            )
+
+            state.episodes.isEmpty() && state.episodesLoading -> Text(
                 text = "Loading episodes…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = OndaOnSurfaceMuted,
+            )
+
+            state.episodes.isEmpty() -> Text(
+                text = "No episodes are listed for this series.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = OndaOnSurfaceMuted,
             )
@@ -619,10 +708,11 @@ private fun SeriesDetail(
  * its section, and the first section of the browse grid under "All".
  */
 @Composable
-private fun FavoriteButton(isFavorite: Boolean, onToggle: () -> Unit) {
+private fun FavoriteButton(isFavorite: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     OndaButton(
         onClick = onToggle,
         variant = if (isFavorite) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+        modifier = modifier,
     ) {
         Text(if (isFavorite) "★ In Favorites" else "☆ Add to Favorites")
     }

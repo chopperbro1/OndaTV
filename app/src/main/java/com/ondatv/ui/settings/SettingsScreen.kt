@@ -59,6 +59,7 @@ import com.ondatv.data.settings.LanguageFilter
 import com.ondatv.data.settings.SettingsStore
 import com.ondatv.data.settings.activeIdAfterDelete
 import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.autoFocus
 import com.ondatv.ui.common.OndaButtonVariant
 import com.ondatv.ui.common.OndaDivider
 import com.ondatv.ui.common.OndaSpinner
@@ -286,12 +287,28 @@ class SettingsViewModel(
         }
     }
 
-    /** Removes the playlist and, by cascade, its whole catalogue. */
+    /** True from a Remove press until that removal has finished. */
+    private var removing = false
+
+    /**
+     * Removes the playlist and, by cascade, its whole catalogue.
+     *
+     * Not while a sync runs: it would go on writing rows for the missing
+     * playlist (the button is disabled then too, but a press can land just
+     * as a sync starts). A second press while the first is still deleting is
+     * ignored, so the screen is not closed twice.
+     */
     fun removePlaylist(onRemoved: () -> Unit) {
         val playlist = _state.value.playlist ?: return
+        if (removing || sync.state.value is SyncState.Running) return
+        removing = true
         viewModelScope.launch {
-            deleteAndRepoint(playlist.id)
-            onRemoved()
+            try {
+                deleteAndRepoint(playlist.id)
+                onRemoved()
+            } finally {
+                removing = false
+            }
         }
     }
 
@@ -492,9 +509,12 @@ fun SettingsScreen(
                 // focus takes the focus away, and a TV with nothing focused does
                 // not answer the remote; a second press is simply ignored by
                 // SyncManager.requestSync.
+                // The screen's first control takes focus on arrival, so the
+                // remote works at once instead of after a seeding key press.
                 OndaButton(
                     onClick = viewModel::resync,
                     variant = OndaButtonVariant.Primary,
+                    modifier = Modifier.autoFocus(),
                 ) {
                     Text(if (syncing) "Refreshing…" else "Refresh catalogue")
                 }

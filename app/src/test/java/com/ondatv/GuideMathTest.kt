@@ -13,6 +13,7 @@ class GuideMathTest {
     private val hour = 3_600_000L
     private val t0 = 1_700_000_000_000L / hour * hour // an exact hour boundary
     private val eps = 0.0001f
+    private val utc = java.util.TimeZone.getTimeZone("UTC")
 
     private fun listing(
         start: Long,
@@ -30,7 +31,7 @@ class GuideMathTest {
     @Test
     fun `initial window starts an hour or more before now and contains it`() {
         val now = t0 + 13 * hour + 30 * 60_000L
-        val start = GuideMath.initialWindowStart(now)
+        val start = GuideMath.initialWindowStart(now, utc)
         assertTrue(start <= now && now < start + GuideMath.WINDOW_MILLIS)
         val offset = now - start
         assertTrue("offset was $offset", offset in hour until 2 * hour)
@@ -40,8 +41,38 @@ class GuideMathTest {
     @Test
     fun `initial window at an exact hour still starts before now`() {
         val now = t0 + 13 * hour
-        val start = GuideMath.initialWindowStart(now)
+        val start = GuideMath.initialWindowStart(now, utc)
         assertEquals(now - hour, start)
+    }
+
+    @Test
+    fun `hours are floored on the local clock in a half-hour zone`() {
+        val kolkata = java.util.TimeZone.getTimeZone("Asia/Kolkata") // UTC+5:30, no DST
+        // 13:10 UTC is 18:40 in Kolkata; the local hour began at 18:00 = 12:30 UTC.
+        val now = t0 + 13 * hour + 10 * 60_000L
+        assertEquals(t0 + 12 * hour + 30 * 60_000L, GuideMath.floorHour(now, kolkata))
+        // Exactly on a local hour (13:30 UTC = 19:00 local) stays put.
+        val onHour = t0 + 13 * hour + 30 * 60_000L
+        assertEquals(onHour, GuideMath.floorHour(onHour, kolkata))
+        // And the opening window starts on a local hour, an hour before it.
+        assertEquals(t0 + 11 * hour + 30 * 60_000L, GuideMath.initialWindowStart(now, kolkata))
+    }
+
+    @Test
+    fun `hours are floored on the local clock in a quarter-hour zone`() {
+        val kathmandu = java.util.TimeZone.getTimeZone("Asia/Kathmandu") // UTC+5:45
+        val now = t0 + 13 * hour + 20 * 60_000L // 19:05 local
+        assertEquals(t0 + 13 * hour + 15 * 60_000L, GuideMath.floorHour(now, kathmandu))
+    }
+
+    @Test
+    fun `flooring never lands after the instant across a DST change`() {
+        val london = java.util.TimeZone.getTimeZone("Europe/London")
+        // 2024-03-31 01:30 UTC, half an hour after clocks went forward.
+        val now = 1_711_848_600_000L
+        val floored = GuideMath.floorHour(now, london)
+        assertTrue(floored <= now)
+        assertTrue(now - floored < hour)
     }
 
     @Test

@@ -16,6 +16,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -173,6 +174,13 @@ class PlayerViewModel(
      */
     private var lastGoodPositionMs = 0L
 
+    /**
+     * The failure that started the current run of reconnects, so that when
+     * they run out the viewer is told what actually went wrong. Cleared once
+     * the stream plays again.
+     */
+    private var lastError: PlaybackException? = null
+
     /** Last positive duration observed from the player, for progress snapshots. */
     private var lastKnownDurationMs = 0L
 
@@ -206,6 +214,7 @@ class PlayerViewModel(
                 reconnectJob?.cancel()
                 reconnectJob = null
                 pendingReconnectOnForeground = false
+                lastError = null
                 _state.update {
                     it.copy(isReconnecting = false, reconnectAttempt = 0, error = null)
                 }
@@ -238,6 +247,7 @@ class PlayerViewModel(
 
         override fun onPlayerError(error: PlaybackException) {
             val request = _state.value.request
+            lastError = error
             if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                 request?.isLive == true
             ) {
@@ -263,7 +273,10 @@ class PlayerViewModel(
                 scheduleReconnect()
                 return
             }
-            if (isTransient(error)) {
+            // A stream the server says is gone (404, 410…) will not come back
+            // in the next 45 seconds of backoff: say so now. A 403 is still
+            // retried — it is usually the account's connection limit.
+            if (isTransient(error) && !isPermanentHttpStatus(httpStatusOf(error))) {
                 scheduleReconnect()
             } else {
                 reconnectJob?.cancel()
@@ -325,7 +338,8 @@ class PlayerViewModel(
                     isReconnecting = false,
                     isBuffering = false,
                     error = "Lost the connection to this stream and could not " +
-                        "get it back after $MAX_RECONNECT_ATTEMPTS tries.",
+                        "get it back after $MAX_RECONNECT_ATTEMPTS tries." +
+                        lastError?.let { e -> " " + describe(e) }.orEmpty(),
                 )
             }
             return
@@ -698,6 +712,12 @@ class PlayerViewModel(
     fun play() {
         if (_state.value.isReconnecting || isBackgrounded) return
         val exo = player ?: return
+        if (exo.playbackState == Player.STATE_ENDED && _state.value.request?.isLive != true) {
+            // Played to the end: Play starts it again, rather than doing
+            // nothing at the last frame.
+            exo.seekTo(0)
+            lastGoodPositionMs = 0L
+        }
         if (exo.playbackState == Player.STATE_IDLE) {
             if (_state.value.request?.isLive == true) {
                 exo.seekToDefaultPosition()
@@ -723,7 +743,12 @@ class PlayerViewModel(
     /** Seeks by [deltaMs], clamped so a long press cannot run off the end. */
     fun seekBy(deltaMs: Long) {
         val exo = player ?: return
-        if (_state.value.request?.isLive == true) return
+        val current = _state.value
+        if (current.request?.isLive == true) return
+        // Reconnecting or failed: the player's own position is meaningless
+        // (an error has reset it to zero), and a seek would move the resume
+        // point the reconnect is about to use.
+        if (current.isReconnecting || current.error != null) return
         val duration = exo.duration
         val target = (exo.currentPosition + deltaMs).coerceAtLeast(0)
         val clamped = if (duration > 0) target.coerceAtMost(duration) else target
@@ -813,7 +838,7 @@ class PlayerViewModel(
      * refused us, the stream is gone, or the box cannot decode it.
      */
     private fun describe(error: PlaybackException): String =
-        describePlaybackError(error.errorCode, error.localizedMessage)
+        describePlaybackError(error.errorCode, error.localizedMessage, httpStatusOf(error))
 
     companion object {
         private const val POSITION_POLL_MS = 1_000L
@@ -832,8 +857,16 @@ class PlayerViewModel(
  * Turns a Media3 error code and message into a viewer-friendly string, with
  * any embedded URL credentials redacted from fallback messages.
  */
-internal fun describePlaybackError(errorCode: Int, localizedMessage: String?): String =
-    when (errorCode) {
+internal fun describePlaybackError(
+    errorCode: Int,
+    localizedMessage: String?,
+    httpStatus: Int? = null,
+): String =
+    // Media3 reports a missing stream as a bad HTTP status, not as "file not
+    // found", so the status itself is what tells them apart.
+    if (errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && (httpStatus == 404 || httpStatus == 410)) {
+        "This stream is no longer on the provider's server."
+    } else when (errorCode) {
         PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
             "Playback fell behind the live broadcast."
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
@@ -854,3 +887,22 @@ internal fun describePlaybackError(errorCode: Int, localizedMessage: String?): S
         else -> localizedMessage?.takeIf { it.isNotBlank() }?.let(::redactErrorText)
             ?: "Playback failed."
     }
+
+/** The HTTP status behind [error], if it was a rejected HTTP response. */
+internal fun httpStatusOf(error: Throwable): Int? {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is HttpDataSource.InvalidResponseCodeException) return cause.responseCode
+        cause = cause.cause
+    }
+    return null
+}
+
+/**
+ * Whether an HTTP status means the stream is gone or the request can never
+ * work, so retrying is pointless. 403 is deliberately not one: IPTV panels use
+ * it for "connection limit reached", which clears when another device stops.
+ * 408 and 429 are about timing, and are retried too.
+ */
+internal fun isPermanentHttpStatus(status: Int?): Boolean =
+    status == 400 || status == 404 || status == 405 || status == 410 || status == 451

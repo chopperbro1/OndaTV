@@ -62,4 +62,12 @@ class AutoSyncPolicyTest {
         val lastSyncedAt = now - 10 * hour
         assertFalse(AutoSyncPolicy.shouldSync(lastSyncedAt, lastSyncedAt + 93 * hour, now))
     }
+
+    @Test
+    fun clockSteppedBackIsTreatedAsStale() {
+        // lastSyncedAt in the future: the clock moved back. Without this the
+        // min-interval check would lock auto-sync out until it caught up.
+        assertTrue(AutoSyncPolicy.shouldSync(now + 1 * hour, now + 40 * hour, now))
+        assertTrue(AutoSyncPolicy.shouldSync(now + 100 * hour, null, now))
+    }
 }

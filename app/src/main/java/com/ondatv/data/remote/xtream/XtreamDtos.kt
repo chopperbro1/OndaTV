@@ -13,6 +13,7 @@ import com.ondatv.data.remote.xtream.LenientJson.readObject
 import com.squareup.moshi.JsonReader
 import com.ondatv.data.remote.CatalogException
 import java.io.EOFException
+import java.util.Locale
 
 /*
  * Streaming readers for each player_api.php response.
@@ -98,7 +99,7 @@ private fun readUserInfo(reader: JsonReader): XtUserInfo {
             "username", "status", "exp_date", "is_trial", "active_cons", "max_connections" ->
                 fields[key] = reader.lenientString()
             "allowed_output_formats" ->
-                reader.readLenientList { it.lenientString()?.lowercase() }.forEach(formats::add)
+                reader.readLenientList { it.lenientString()?.lowercase(Locale.ROOT) }.forEach(formats::add)
             else -> reader.skipValue()
         }
     }

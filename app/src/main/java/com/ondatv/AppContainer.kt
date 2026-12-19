@@ -54,14 +54,19 @@ class AppContainer(context: Context) {
      */
     suspend fun autoSyncIfNeeded() {
         val now = System.currentTimeMillis()
-        // A failed sync leaves lastSyncedAt untouched, so without this the
-        // foreground check would retry a full sync on every open and every
-        // 30-minute tick while the provider is down.
-        if (now - lastAutoSyncAttemptAt < AutoSyncPolicy.MIN_INTERVAL_MILLIS) return
         val playlist = resolveActivePlaylist(
             settings.currentActivePlaylistId(),
             catalog.playlists().first(),
         ) ?: return
+        // A failed sync leaves lastSyncedAt untouched, so without this the
+        // foreground check would retry a full sync on every open and every
+        // 30-minute tick while the provider is down. Kept per playlist, so
+        // switching to another playlist is not held back by this one's
+        // failures; a clock that stepped back does not extend the wait.
+        val lastAttempt = lastAutoSyncAttemptAt[playlist.id]
+        if (lastAttempt != null && now >= lastAttempt &&
+            now - lastAttempt < AutoSyncPolicy.MIN_INTERVAL_MILLIS
+        ) return
         val guideEnd = database.epg().latestEnd(playlist.id)
         val decision = AutoSyncPolicy.shouldSync(playlist.lastSyncedAt, guideEnd, now)
         Log.i(
@@ -70,13 +75,13 @@ class AppContainer(context: Context) {
                 "now=$now shouldSync=$decision",
         )
         if (decision) {
-            lastAutoSyncAttemptAt = now
+            lastAutoSyncAttemptAt[playlist.id] = now
             sync.requestSync(playlist)
         }
     }
 
-    /** When the last automatic sync was asked for, for the failure backoff above. */
-    private var lastAutoSyncAttemptAt: Long = 0L
+    /** When the last automatic sync of each playlist was asked for, for the failure backoff above. */
+    private val lastAutoSyncAttemptAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     companion object {
         private const val TAG = "AppContainer"

@@ -11,6 +11,7 @@ import com.ondatv.data.remote.redactErrorText
 import com.ondatv.data.remote.useResponse
 import com.ondatv.data.remote.xtream.XtreamClient
 import com.ondatv.data.remote.xtream.XtreamUrls
+import androidx.room.withTransaction
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,14 +92,20 @@ class PlaylistRepository(
         if (changed) verify(next) else validate(next)
 
         // Read again: the check can take many seconds, in which a sync may have
-        // finished, or the playlist been removed on the TV. Upserting then
-        // would bring it back.
-        val current = byId(next.id) ?: throw CatalogException(PLAYLIST_GONE)
-        val stored = next.copy(
-            epgUrl = epgUrlAfterEdit(before, next, connectionChanged = changed),
-            lastSyncedAt = current.lastSyncedAt,
-        )
-        db.playlists().upsert(stored.toEntity())
+        // finished, or the playlist been removed on the TV. The read and the
+        // write share one transaction, and the write is an UPDATE, so a
+        // playlist removed in between is never brought back.
+        val stored = db.withTransaction {
+            val current = byId(next.id) ?: throw CatalogException(PLAYLIST_GONE)
+            val stored = next.copy(
+                epgUrl = epgUrlAfterEdit(before, next, connectionChanged = changed),
+                lastSyncedAt = current.lastSyncedAt,
+            )
+            if (db.playlists().updateExisting(stored.toEntity()) == 0) {
+                throw CatalogException(PLAYLIST_GONE)
+            }
+            stored
+        }
         return UpdatedPlaylist(stored, connectionChanged = changed)
     }
 
@@ -111,7 +118,17 @@ class PlaylistRepository(
         playlist.m3uUrl,
     )
 
-    suspend fun delete(playlistId: Long) = db.playlists().delete(playlistId)
+    /**
+     * Removes a playlist. Its catalogue, progress and favourites go with it
+     * through foreign keys; the metadata cache is not foreign-keyed, so its
+     * entries for this playlist are dropped here. Otherwise a later playlist
+     * that is given the same id would show this one's descriptions.
+     */
+    suspend fun delete(playlistId: Long) = db.withTransaction {
+        db.playlists().delete(playlistId)
+        val keys = metadataKeyPrefixes(playlistId)
+        db.metadata().deleteWithPrefixes(keys[0], keys[1], keys[2], keys[3])
+    }
 
     suspend fun byId(id: Long): Playlist? = db.playlists().byId(id)?.toModel()
 
@@ -129,7 +146,23 @@ class PlaylistRepository(
         password = playlist.password.trim(),
         m3uUrl = withScheme(playlist.m3uUrl.trim()),
         epgUrl = playlist.epgUrl.trim().let { if (it.isEmpty()) "" else withScheme(it) },
+        backupUrls = normalizedBackups(playlist),
     )
+
+    /**
+     * Backups cleaned like the primary address, without blanks, duplicates
+     * or a copy of the primary — a trailing-slash variant included — so a
+     * failover never retries the address that just failed.
+     */
+    private fun normalizedBackups(playlist: Playlist): List<String> {
+        fun key(url: String) = url.trimEnd('/')
+        val primary = if (playlist.isXtream) playlist.serverUrl else playlist.m3uUrl
+        val primaryKey = key(withScheme(primary.trim()))
+        return playlist.backupUrls
+            .map { withScheme(it.trim()).let { url -> if (playlist.isXtream) url.trimEnd('/') else url } }
+            .filter { it.isNotEmpty() && key(it) != primaryKey }
+            .distinctBy(::key)
+    }
 
     private fun withScheme(url: String): String = when {
         url.isEmpty() -> url
@@ -202,7 +235,7 @@ class PlaylistRepository(
                 // it begins with a URL — plain M3U is valid and some providers
                 // omit the header — but an HTML error page is rejected here rather
                 // than producing a confusing empty catalogue later.
-                if (head.trimStart().startsWith("<")) {
+                if (head.removePrefix("\uFEFF").trimStart().startsWith("<")) {
                     throw CatalogException(
                         "That URL returned a web page, not a playlist. Check the link."
                     )
@@ -217,3 +250,11 @@ class PlaylistRepository(
         const val PLAYLIST_GONE = "That playlist no longer exists."
     }
 }
+
+/** The `PlaybackKeys` prefixes of every media key that belongs to [playlistId]. */
+internal fun metadataKeyPrefixes(playlistId: Long): List<String> = listOf(
+    PlaybackKeys.movie(playlistId, 0),
+    PlaybackKeys.series(playlistId, 0),
+    PlaybackKeys.episode(playlistId, "0"),
+    PlaybackKeys.live(playlistId, 0),
+).map { it.substringBeforeLast(':') + ":" }

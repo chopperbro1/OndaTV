@@ -96,6 +96,29 @@ fun OndaNavHost(container: AppContainer) {
     // against the local catalogue before they can be navigated to, so
     // navigation happens on a scope rather than in the click handler itself.
     val navScope = rememberCoroutineScope()
+
+    // A detail navigation suspends on Room reads before it navigates. A
+    // second OK press in that gap — or on the same screen before the
+    // transition lands — must not stack a second detail or player on top.
+    var detailNavPending by remember { mutableStateOf(false) }
+    val openDetail: (NavBackStackEntry, Long, BrowseDestination) -> Unit = { origin, playlistId, destination ->
+        // Only from the screen that is current: a press still delivered to
+        // Home while it animates out must not navigate a second time.
+        if (!detailNavPending && navController.currentBackStackEntry == origin) {
+            detailNavPending = true
+            navScope.launch {
+                try {
+                    navController.navigateToDetail(container.catalog, playlistId, destination, handoff) {
+                        // Still where the press happened, or the viewer has
+                        // already moved on and this navigation is stale.
+                        navController.currentBackStackEntry == origin
+                    }
+                } finally {
+                    detailNavPending = false
+                }
+            }
+        }
+    }
     var startResolved by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -212,9 +235,7 @@ fun OndaNavHost(container: AppContainer) {
                 playlistId = playlistId,
                 onOpenSearch = { navController.navigate(Routes.search(playlistId)) },
                 onOpenSettings = { navController.navigate(Routes.settings(playlistId)) },
-                onNavigate = { destination ->
-                    navScope.launch { navController.navigateToDetail(container.catalog, playlistId, destination, handoff) }
-                },
+                onNavigate = { destination -> openDetail(entry, playlistId, destination) },
             )
         }
 
@@ -229,9 +250,7 @@ fun OndaNavHost(container: AppContainer) {
             SearchScreen(
                 viewModel = viewModel,
                 playlistId = playlistId,
-                onNavigate = { destination ->
-                    navScope.launch { navController.navigateToDetail(container.catalog, playlistId, destination, handoff) }
-                },
+                onNavigate = { destination -> openDetail(entry, playlistId, destination) },
             )
         }
 
@@ -287,7 +306,7 @@ fun OndaNavHost(container: AppContainer) {
                 container = container,
                 target = DetailTarget.Channel(playlistId, streamId),
                 handoff = handoff,
-                onPlay = { navController.navigate(Routes.PLAYER) },
+                onPlay = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
                 onBack = { navController.safePopBackStack(entry) },
             )
         }
@@ -305,7 +324,7 @@ fun OndaNavHost(container: AppContainer) {
                 container = container,
                 target = DetailTarget.MovieTarget(playlistId, streamId),
                 handoff = handoff,
-                onPlay = { navController.navigate(Routes.PLAYER) },
+                onPlay = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
                 onBack = { navController.safePopBackStack(entry) },
             )
         }
@@ -323,7 +342,7 @@ fun OndaNavHost(container: AppContainer) {
                 container = container,
                 target = DetailTarget.SeriesTarget(playlistId, seriesId),
                 handoff = handoff,
-                onPlay = { navController.navigate(Routes.PLAYER) },
+                onPlay = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
                 onBack = { navController.safePopBackStack(entry) },
             )
         }
@@ -423,14 +442,23 @@ private suspend fun androidx.navigation.NavController.navigateToDetail(
     playlistId: Long,
     destination: BrowseDestination,
     handoff: PlaybackHandoff,
+    stillCurrent: () -> Boolean = { true },
 ) {
+    fun go(route: String) {
+        if (!stillCurrent()) return
+        this.navigate(route) { if (route == Routes.PLAYER) launchSingleTop = true }
+    }
     when (destination) {
-        is BrowseDestination.Channel -> navigate(Routes.channel(playlistId, destination.streamId))
+        is BrowseDestination.Channel -> go(Routes.channel(playlistId, destination.streamId))
         is BrowseDestination.ChannelNow -> {
             val stream = catalog.liveStream(playlistId, destination.streamId) ?: return
             val playlist = catalog.playlist(playlistId) ?: return
-            val now = catalog.nowAndNext(playlist, stream, limit = 1)
+            // The stored guide only: asking the panel (get_short_epg) here
+            // would hold the press on a network round trip. Without a stored
+            // programme the player opens with just the channel name.
+            val now = catalog.onNow(playlistId, listOf(stream)).values
                 .firstOrNull { it.isLiveAt(System.currentTimeMillis()) }
+            if (!stillCurrent()) return
             handoff.offer(
                 PlaybackRequest(
                     url = XtreamUrls.live(playlist, stream),
@@ -442,10 +470,10 @@ private suspend fun androidx.navigation.NavController.navigateToDetail(
                     posterUrl = stream.logoUrl,
                 ),
             )
-            navigate(Routes.PLAYER)
+            go(Routes.PLAYER)
         }
-        is BrowseDestination.Movie -> navigate(Routes.movie(playlistId, destination.streamId))
-        is BrowseDestination.Series -> navigate(Routes.series(playlistId, destination.seriesId))
+        is BrowseDestination.Movie -> go(Routes.movie(playlistId, destination.streamId))
+        is BrowseDestination.Series -> go(Routes.series(playlistId, destination.seriesId))
         is BrowseDestination.ResumeKey -> {
             // `kind:playlistId:id` — the id is the remainder of the key, and
             // is only parsed as a number for the kinds whose routes take one:
@@ -456,14 +484,15 @@ private suspend fun androidx.navigation.NavController.navigateToDetail(
             if (parts.size != 3) return
             val rawId = parts[2]
             when (parts[0]) {
-                "movie" -> rawId.toIntOrNull()?.let { navigate(Routes.movie(playlistId, it)) }
-                "live" -> rawId.toIntOrNull()?.let { navigate(Routes.channel(playlistId, it)) }
-                "series" -> rawId.toIntOrNull()?.let { navigate(Routes.series(playlistId, it)) }
+                "movie" -> rawId.toIntOrNull()?.let { go(Routes.movie(playlistId, it)) }
+                "live" -> rawId.toIntOrNull()?.let { go(Routes.channel(playlistId, it)) }
+                "series" -> rawId.toIntOrNull()?.let { go(Routes.series(playlistId, it)) }
                 "episode" -> {
                     val episode = catalog.episode(playlistId, rawId) ?: return
                     val playlist = catalog.playlist(playlistId) ?: return
                     val series = catalog.seriesById(playlistId, episode.seriesId)
                     val resume = catalog.progressFor(destination.mediaKey)?.positionMs ?: 0L
+                    if (!stillCurrent()) return
                     handoff.offer(
                         PlaybackRequest(
                             url = XtreamUrls.episode(playlist, episode),
@@ -476,7 +505,7 @@ private suspend fun androidx.navigation.NavController.navigateToDetail(
                             startPositionMs = resume,
                         ),
                     )
-                    navigate(Routes.PLAYER)
+                    go(Routes.PLAYER)
                 }
                 else -> Unit
             }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -138,6 +139,9 @@ fun PlayerScreen(
      */
     var transportFocused by remember { mutableStateOf(false) }
 
+    /** Bumped on every key press, so the controls' idle timer starts over. */
+    var interactions by remember { mutableIntStateOf(0) }
+
     // Snapshot read of the activity's PiP flag, so this recomposes on entry/exit.
     val inPip = (context as? MainActivity)?.pictureInPicture == true
     val supportsPip = remember(context) {
@@ -190,8 +194,16 @@ fun PlayerScreen(
     // OK press retries rather than toggling the dead player behind the dialog.
     // Keyed on inPip too: the dialog is hidden in PiP, so expanding from PiP
     // must re-run this to give the dialog focus when it becomes visible again.
+    // And once the dialog goes ("Try again"), its focused button goes with
+    // it: hand focus back to the screen so the remote keeps working.
     LaunchedEffect(state.error, inPip) {
-        if (state.error != null && !inPip) runCatching { errorFocusRequester.requestFocus() }
+        if (inPip) return@LaunchedEffect
+        if (state.error != null) {
+            runCatching { errorFocusRequester.requestFocus() }
+        } else {
+            transportFocused = false
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     // Pause and save progress when the activity stops (Home pressed, TV slept,
@@ -232,7 +244,7 @@ fun PlayerScreen(
     // to the remote entirely — focus is where key events are delivered. Focus
     // is also walked back to the screen *before* the row goes, for the same
     // reason.
-    LaunchedEffect(state.controlsVisible, state.isPlaying, transportFocused, inPip) {
+    LaunchedEffect(state.controlsVisible, state.isPlaying, transportFocused, inPip, interactions) {
         if (state.controlsVisible && state.isPlaying && !transportFocused && !inPip) {
             delay(CONTROLS_TIMEOUT_MS)
             runCatching { focusRequester.requestFocus() }
@@ -258,6 +270,7 @@ fun PlayerScreen(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val isRepeat = event.nativeKeyEvent.repeatCount > 0
+                interactions++
                 // An error dialog is up: its buttons own the keys. Back still
                 // leaves — on a TV, Back always means "out" — and every other
                 // press is refused here, because falling through to the play

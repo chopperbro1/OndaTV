@@ -83,6 +83,7 @@ fun OnboardingScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val pairingInfo by viewModel.pairingInfo.collectAsStateWithLifecycle()
     val firstField = remember { FocusRequester() }
+    val connectButton = remember { FocusRequester() }
 
     LaunchedEffect(state.createdPlaylistId) {
         state.createdPlaylistId?.let(onDone)
@@ -108,6 +109,13 @@ fun OnboardingScreen(
     // start and the first press appears to do nothing.
     LaunchedEffect(state.kind) {
         runCatching { firstField.requestFocus() }
+    }
+
+    // A failed connect leaves focus on Connect, with the reason just above
+    // it, so the viewer can read it and press Up to fix the form or OK to
+    // try again.
+    LaunchedEffect(state.error) {
+        if (state.error != null) runCatching { connectButton.requestFocus() }
     }
 
     val formMaxWidth = Modifier.widthIn(max = 780.dp).fillMaxWidth()
@@ -290,33 +298,21 @@ fun OnboardingScreen(
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                OndaButton(
-                    onClick = viewModel::submit,
-                    enabled = !state.isSubmitting,
-                    variant = OndaButtonVariant.Primary,
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+            // Progress and errors sit above Connect, not below it: the D-pad
+            // cannot scroll past the last focusable item, so anything under
+            // the button could be off-screen with no way to reach it.
+            if (state.syncStep != null) {
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(if (state.isSubmitting) "Connecting…" else "Connect")
-                }
-
-                if (state.syncStep != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OndaSpinner(size = 18.dp, strokeWidth = 2.dp)
-                        Text(
-                            text = "${state.syncStep}…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = OndaOnSurfaceMuted,
-                        )
-                    }
+                    OndaSpinner(size = 18.dp, strokeWidth = 2.dp)
+                    Text(
+                        text = "${state.syncStep}…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OndaOnSurfaceMuted,
+                    )
                 }
             }
 
@@ -336,6 +332,21 @@ fun OnboardingScreen(
                         color = OndaOnSurface,
                     )
                 }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // Stays enabled while connecting: a disabled button cannot hold
+            // focus, and the fields above are disabled too, so focus would be
+            // dropped and the remote go dead. A second press is ignored by
+            // the view model's own guard.
+            OndaButton(
+                onClick = viewModel::submit,
+                variant = OndaButtonVariant.Primary,
+                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+                modifier = Modifier.focusRequester(connectButton),
+            ) {
+                Text(if (state.isSubmitting) "Connecting…" else "Connect")
             }
 
             Spacer(Modifier.height(Overscan.vertical))

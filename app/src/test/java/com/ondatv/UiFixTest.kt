@@ -32,6 +32,25 @@ import org.junit.Test
 class UiFixTest {
 
     @Test
+    fun `a gone stream is permanent, a refused one is retried`() {
+        for (status in listOf(404, 410)) {
+            assertTrue(com.ondatv.ui.player.isPermanentHttpStatus(status))
+            assertEquals(
+                "This stream is no longer on the provider's server.",
+                describePlaybackError(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, null, status),
+            )
+        }
+        for (status in listOf(null, 403, 408, 429, 500, 503)) {
+            assertFalse("$status", com.ondatv.ui.player.isPermanentHttpStatus(status))
+        }
+        // The connection-limit explanation stays for a 403.
+        assertTrue(
+            describePlaybackError(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, null, 403)
+                .contains("connection limit")
+        )
+    }
+
+    @Test
     fun `describePlaybackError handles behind-live-window and redacts fallback credentials`() {
         val liveMsg = describePlaybackError(
             PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
