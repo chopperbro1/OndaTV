@@ -1,0 +1,580 @@
+package com.ondatv.ui.player
+
+import android.content.Context
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.annotation.OptIn
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.ondatv.data.model.ContentKind
+import com.ondatv.data.remote.CATALOG_USER_AGENT
+import com.ondatv.data.remote.Http
+import com.ondatv.data.repo.CatalogRepository
+import com.ondatv.data.repo.PlaybackKeys
+import com.ondatv.data.settings.SettingsStore
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class PlayerUiState(
+    val request: PlaybackRequest? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = true,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val error: String? = null,
+    val controlsVisible: Boolean = true,
+    /** How the stream's pixels map onto the screen; see [VideoFitMode]. */
+    val videoFit: VideoFitMode = VideoFit.parse("square"),
+    /** The decoded video's pixel size, 0 until the first frame is measured. */
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    /**
+     * Set while a dropped stream is being picked back up.
+     *
+     * A stream that dies and never comes back is the single most common
+     * complaint about IPTV players: the picture goes black, nothing is said,
+     * and the only way out is to back out and start the title again. So a
+     * failure that looks transient does not go straight to [error] — it
+     * reconnects on a backoff and says so, and only gives up after
+     * [PlayerViewModel.MAX_RECONNECT_ATTEMPTS] tries.
+     */
+    val isReconnecting: Boolean = false,
+    /** 1-based attempt number, for the "attempt 2 of 6" line. */
+    val reconnectAttempt: Int = 0,
+    val isFavorite: Boolean = false,
+    /**
+     * The key this session's favourite is stored under; see [favoriteKeyFor].
+     *
+     * Null until it is resolved, or for good if it cannot be, and the controls
+     * offer no favourite button while it is.
+     */
+    val favoriteKey: String? = null,
+) {
+    /** True when there is nothing to show but a spinner. */
+    val isStalled: Boolean get() = isBuffering || isReconnecting
+}
+
+/**
+ * The key a favourite is stored under for what is playing as [mediaKey], or
+ * null when there is none.
+ *
+ * A channel or movie is favourited under its own media key. An episode is not:
+ * what gets favourited is its series, and no Favorites query looks up an
+ * `episode:` key, so storing one would orphan it. [seriesIdForEpisode] is the
+ * episode's series, and is ignored for every other kind.
+ */
+internal fun favoriteKeyFor(mediaKey: String, seriesIdForEpisode: Int?): String? {
+    // Limited, because the last part is the provider's own id and may itself
+    // contain a colon.
+    val parts = mediaKey.split(":", limit = 3)
+    if (parts.size != 3 || parts[2].isEmpty()) return null
+    val playlistId = parts[1].toLongOrNull() ?: return null
+    return when (parts[0]) {
+        "live", "movie", "series" -> mediaKey
+        "episode" -> seriesIdForEpisode?.let { PlaybackKeys.series(playlistId, it) }
+        else -> null
+    }
+}
+
+/**
+ * Owns the ExoPlayer instance for one playback session.
+ *
+ * The player lives in the ViewModel rather than the composable so it survives
+ * recomposition and configuration changes without tearing down the decoder —
+ * on a TV box, re-initialising a hardware decoder mid-stream shows as a
+ * multi-second black screen.
+ */
+@OptIn(UnstableApi::class)
+class PlayerViewModel(
+    private val catalog: CatalogRepository,
+    private val settings: SettingsStore,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    /**
+     * The player, as Compose state.
+     *
+     * This has to be observable, and a plain field is not. The screen hands
+     * the player to its `PlayerView` from an `AndroidView` update block, and
+     * that block only re-runs when something it *reads* changes. [start] is
+     * called from a `LaunchedEffect`, which runs after the first composition
+     * — so at the moment the update block first ran, a plain field was still
+     * null, and nothing ever told Compose to look again.
+     *
+     * The symptom was not an obvious one: `PlayerView` never received the
+     * player, so no real surface reached the renderer, Media3 fell back to a
+     * `PlaceholderSurface`, and the video decoder happily decoded every
+     * frame into nowhere. Audio played, the picture stayed black, and
+     * nothing anywhere reported an error.
+     */
+    var player: ExoPlayer? by mutableStateOf(null)
+        private set
+
+    /** The pending reconnect, so it can be cancelled on retry or teardown. */
+    private var reconnectJob: Job? = null
+
+    /** The running position poll, so a second `start` cannot stack another. */
+    private var positionJob: Job? = null
+
+    /**
+     * The last position known to have been reached while the stream was
+     * healthy.
+     *
+     * Kept beside [PlayerUiState.positionMs] rather than read from the player
+     * at the moment of failure: an error resets ExoPlayer's own position to
+     * zero, so a resume point captured after that silently restarts a film
+     * from its beginning. Updated only by healthy polls, so a stall freezes
+     * it at the last good value.
+     */
+    private var lastGoodPositionMs = 0L
+
+    private val listener = object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            // Square-pixel mode needs the raw geometry to letterbox against.
+            _state.update {
+                it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                // Frames are flowing again. Clear the reconnect counter so a
+                // stream that drops once an hour all evening keeps getting the
+                // full six attempts each time, instead of exhausting them over
+                // the course of the night and then dying for good.
+                reconnectJob?.cancel()
+                reconnectJob = null
+                _state.update {
+                    it.copy(isReconnecting = false, reconnectAttempt = 0, error = null)
+                }
+            }
+            _state.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = player?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                val request = _state.value.request
+                if (request?.isLive == true) {
+                    // A live channel has no end. Reaching it means the provider
+                    // closed the connection, which is a drop like any other, so
+                    // it is reconnected rather than treated as "finished".
+                    scheduleReconnect()
+                } else if (request != null) {
+                    // Finished: drop the progress row so the title leaves Continue
+                    // Watching rather than sitting at 99%.
+                    viewModelScope.launch { catalog.clearProgress(request.mediaKey) }
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (isTransient(error)) {
+                scheduleReconnect()
+            } else {
+                reconnectJob?.cancel()
+                reconnectJob = null
+                _state.update {
+                    it.copy(
+                        error = describe(error),
+                        isBuffering = false,
+                        isReconnecting = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a failure is worth retrying rather than reporting.
+     *
+     * Network faults, timeouts and dropped connections are the normal weather
+     * of IPTV and almost always clear on their own. A rejected HTTP status is
+     * included because the usual cause is the account's connection limit, which
+     * frees up as soon as the other device stops.
+     *
+     * Decoder and container failures are *not* retried: the box cannot play
+     * this format, and it will not be able to in four seconds either, so
+     * retrying would only hide the real answer behind a spinner.
+     */
+    private fun isTransient(error: PlaybackException): Boolean = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_TIMEOUT,
+        PlaybackException.ERROR_CODE_UNSPECIFIED,
+        -> true
+        else -> false
+    }
+
+    /**
+     * Re-prepares the stream after a backoff, keeping the viewer's place.
+     *
+     * The delay climbs 1, 2, 4, 8, 15, 15 s. Backing off matters as much as
+     * retrying: hammering a provider that has just hit its connection limit is
+     * how an account gets itself blocked.
+     */
+    private fun scheduleReconnect() {
+        if (reconnectJob?.isActive == true) return
+        val attempt = _state.value.reconnectAttempt + 1
+        if (attempt > MAX_RECONNECT_ATTEMPTS) {
+            _state.update {
+                it.copy(
+                    isReconnecting = false,
+                    isBuffering = false,
+                    error = "Lost the connection to this stream and could not " +
+                        "get it back after $MAX_RECONNECT_ATTEMPTS tries.",
+                )
+            }
+            return
+        }
+
+        // Resume where it stopped, not where the title began. The position is
+        // the last one a healthy poll saw, not the player's own — an error has
+        // already reset that to zero by the time this runs, which is the same
+        // trap `retry()` avoids. Live goes to the live edge instead, which is
+        // what preparing an unseekable window does anyway.
+        val resumeAt = lastGoodPositionMs
+        _state.update {
+            it.copy(
+                isReconnecting = true,
+                reconnectAttempt = attempt,
+                error = null,
+                controlsVisible = true,
+            )
+        }
+
+        reconnectJob = viewModelScope.launch {
+            delay(RECONNECT_BACKOFF_MS[(attempt - 1).coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)])
+            val exo = player ?: return@launch
+            val request = _state.value.request ?: return@launch
+            openWithResume(exo, request.url, request.isLive, resumeAt)
+            exo.prepare()
+            exo.playWhenReady = true
+        }
+    }
+
+    /**
+     * Points [exo] at [url], resuming a VOD title at [startPositionMs].
+     *
+     * The `setMediaItem(item, startPositionMs)` overload is honoured at
+     * prepare time, so the position rides through `prepare` declaratively
+     * rather than racing a `seekTo` against the reset that `setMediaItem`
+     * performs. Live ignores the position: preparing an unseekable window
+     * lands on the live edge anyway, which is where a dropped channel belongs.
+     */
+    private fun openWithResume(
+        exo: ExoPlayer,
+        url: String,
+        isLive: Boolean,
+        startPositionMs: Long,
+    ) {
+        val item = MediaItem.fromUri(url)
+        if (!isLive && startPositionMs > 0) {
+            exo.setMediaItem(item, startPositionMs)
+        } else {
+            exo.setMediaItem(item)
+        }
+    }
+
+    suspend fun start(context: Context, request: PlaybackRequest) {
+        if (_state.value.request?.url == request.url && player != null) return
+        release()
+
+        val fit = VideoFit.parse(settings.currentVideoAspect())
+        _state.value = PlayerUiState(request = request, isBuffering = true, videoFit = fit)
+        // A new title resumes from where it was asked to start, whatever the
+        // last one reached. Not from zero: a stream that drops before the
+        // first poll — a connection-limit refusal on open is the usual case —
+        // would otherwise be reconnected at the beginning, and the next save
+        // would overwrite the viewer's resume point with that.
+        lastGoodPositionMs = if (request.isLive) 0L else request.startPositionMs.coerceAtLeast(0L)
+        loadFavorite(request)
+
+        val exo = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory(context)))
+            .setLoadControl(loadControl(request.isLive))
+            // Audio focus so playback ducks for system sounds and stops when
+            // another app takes over, which Google TV certification requires.
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                addListener(listener)
+                setMediaItem(MediaItem.fromUri(request.url))
+                if (!request.isLive && request.startPositionMs > 0) {
+                    seekTo(request.startPositionMs)
+                }
+                prepare()
+                playWhenReady = true
+            }
+
+        player = exo
+        trackPosition()
+    }
+
+    /**
+     * Resolves what favouriting [request] would store, and whether it already
+     * is one.
+     *
+     * Launched rather than awaited, so the database never holds up the picture.
+     */
+    private fun loadFavorite(request: PlaybackRequest) {
+        viewModelScope.launch {
+            // Only an episode needs looking up; every other key is its own answer.
+            val seriesId = if (request.mediaKey.startsWith("episode:")) {
+                val episodeId = request.mediaKey.split(":", limit = 3).getOrNull(2)
+                episodeId?.let { catalog.episode(request.playlistId, it)?.seriesId }
+            } else {
+                null
+            }
+            val key = favoriteKeyFor(request.mediaKey, seriesId) ?: return@launch
+            val favorite = catalog.isFavorite(key)
+            _state.update {
+                // Another title may have started meanwhile; its state is not
+                // this one's to write.
+                if (it.request == request) {
+                    it.copy(favoriteKey = key, isFavorite = favorite)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    /**
+     * Buffering policy.
+     *
+     * Live IPTV is served by hosts with wildly variable throughput, so the
+     * live buffer is deliberately deep — a short buffer is the usual cause of
+     * the stutter-every-few-seconds complaint on cheap providers. On-demand
+     * uses Media3's defaults, which are already tuned for seeking.
+     */
+    private fun loadControl(isLive: Boolean): DefaultLoadControl =
+        if (isLive) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 60_000,
+                    /* bufferForPlaybackMs = */ 2_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+                )
+                .build()
+        } else {
+            DefaultLoadControl.Builder().build()
+        }
+
+    /**
+     * The HTTP stack playback uses.
+     *
+     * Shares the app's OkHttp client so it inherits the same redirect and
+     * timeout behaviour, and sends the same player User-Agent the catalogue
+     * uses — a number of providers serve a placeholder clip, or refuse
+     * outright, to a UA they do not recognise.
+     *
+     * Cross-protocol redirects are allowed because IPTV hosts routinely
+     * bounce an `http://` stream request to an `https://` CDN, and Media3
+     * blocks that by default.
+     */
+    private fun dataSourceFactory(context: Context): DataSource.Factory {
+        val http = OkHttpDataSource.Factory(Http.media)
+            .setUserAgent(CATALOG_USER_AGENT)
+        return DefaultDataSource.Factory(context, http)
+    }
+
+    /** Polls position for the scrubber and persists progress periodically. */
+    private fun trackPosition() {
+        // `start` can run twice for one ViewModel — navigating away and back
+        // into playback does it — and two loops would double-poll the scrubber
+        // and double-write progress. One loop at a time.
+        positionJob?.cancel()
+        positionJob = viewModelScope.launch {
+            var sinceLastSave = 0L
+            while (isActive) {
+                val exo = player ?: break
+                // While the stream is down, the player's own position is
+                // meaningless — an error zeroes it, and polling that over the
+                // state would both snap the scrubber back to the start and
+                // leave `retry()` nothing to resume from. So during a stall
+                // nothing is polled, recorded or saved: the last good values
+                // stay on screen exactly where the picture stopped.
+                val stalled = _state.value.let { it.isReconnecting || it.error != null }
+                if (!stalled) {
+                    val position = exo.currentPosition
+                    val duration = exo.duration.takeIf { it > 0 } ?: 0L
+                    if (position > 0) lastGoodPositionMs = position
+                    _state.update { it.copy(positionMs = position, durationMs = duration) }
+
+                    sinceLastSave += POSITION_POLL_MS
+                    // Written every 10 s rather than every tick: a write per second
+                    // is pointless disk churn, and 10 s is a tolerable amount of
+                    // progress to lose if the box is unplugged.
+                    if (sinceLastSave >= PROGRESS_SAVE_MS) {
+                        sinceLastSave = 0
+                        saveProgress()
+                    }
+                }
+                delay(POSITION_POLL_MS)
+            }
+        }
+    }
+
+    private suspend fun saveProgress() {
+        val request = _state.value.request ?: return
+        val exo = player ?: return
+        if (request.kind == ContentKind.LIVE) return
+        val duration = exo.duration
+        if (duration <= 0) return
+        catalog.saveProgress(
+            mediaKey = request.mediaKey,
+            playlistId = request.playlistId,
+            positionMs = exo.currentPosition,
+            durationMs = duration,
+            title = request.title,
+            posterUrl = request.posterUrl,
+            kind = request.kind,
+        )
+    }
+
+    fun togglePlayPause() {
+        // A stream being reconnected is neither playing nor paused; toggling
+        // it would fight the reconnect's own prepare and playWhenReady.
+        if (_state.value.isReconnecting) return
+        val exo = player ?: return
+        if (exo.isPlaying) exo.pause() else exo.play()
+    }
+
+    /** Seeks by [deltaMs], clamped so a long press cannot run off the end. */
+    fun seekBy(deltaMs: Long) {
+        val exo = player ?: return
+        if (_state.value.request?.isLive == true) return
+        val duration = exo.duration
+        val target = (exo.currentPosition + deltaMs).coerceAtLeast(0)
+        exo.seekTo(if (duration > 0) target.coerceAtMost(duration) else target)
+    }
+
+    /** Adds what is playing to Favorites, or takes it out; an episode means its series. */
+    fun toggleFavorite() {
+        val current = _state.value
+        val request = current.request ?: return
+        val key = current.favoriteKey ?: return
+        viewModelScope.launch {
+            val now = catalog.toggleFavorite(key, request.playlistId)
+            _state.update { if (it.request == request) it.copy(isFavorite = now) else it }
+        }
+    }
+
+    fun setControlsVisible(visible: Boolean) {
+        _state.update { it.copy(controlsVisible = visible) }
+    }
+
+    /** Retries now, at the viewer's request, and restores their six attempts. */
+    fun retry() {
+        val request = _state.value.request ?: return
+        val exo = player ?: return
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _state.update {
+            it.copy(
+                error = null,
+                isBuffering = true,
+                isReconnecting = false,
+                reconnectAttempt = 0,
+            )
+        }
+        openWithResume(exo, request.url, request.isLive, lastGoodPositionMs)
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    /** Persists the final position, then tears the player down. */
+    fun stop() {
+        viewModelScope.launch {
+            runCatching { saveProgress() }
+            release()
+        }
+    }
+
+    private fun release() {
+        // Before the player goes, or the reconnect wakes up holding a released
+        // ExoPlayer and prepares it from another screen.
+        reconnectJob?.cancel()
+        reconnectJob = null
+        positionJob?.cancel()
+        positionJob = null
+        player?.let {
+            it.removeListener(listener)
+            it.release()
+        }
+        player = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        release()
+    }
+
+    /**
+     * Turns a Media3 failure into something a viewer can act on.
+     *
+     * The raw messages are decoder and source class names, which tell an
+     * end user nothing. The distinctions that matter in IPTV are: the provider
+     * refused us, the stream is gone, or the box cannot decode it.
+     */
+    private fun describe(error: PlaybackException): String = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "The provider refused this stream. The account may be at its " +
+                "connection limit — try closing other devices."
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            "Could not reach the stream. Check the network and try again."
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            "This stream is no longer on the provider's server."
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "This device cannot decode this stream's format."
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
+            "The stream's format could not be read."
+        else -> error.localizedMessage ?: "Playback failed."
+    }
+
+    companion object {
+        private const val POSITION_POLL_MS = 1_000L
+        private const val PROGRESS_SAVE_MS = 10_000L
+
+        /** How many times a dropped stream is picked back up before giving up. */
+        const val MAX_RECONNECT_ATTEMPTS = 6
+
+        /** Backoff per attempt; the last value repeats if it runs out. */
+        private val RECONNECT_BACKOFF_MS =
+            longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 15_000)
+    }
+}

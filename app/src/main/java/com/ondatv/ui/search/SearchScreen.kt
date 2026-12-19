@@ -1,0 +1,203 @@
+package com.ondatv.ui.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import com.ondatv.data.repo.PlaybackKeys
+import com.ondatv.ui.common.cardMeta
+import com.ondatv.ui.common.primaryGenre
+import com.ondatv.ui.common.ChannelCard
+import com.ondatv.ui.common.PosterCard
+import com.ondatv.ui.common.SectionHeader
+import com.ondatv.ui.common.StatusMessage
+import com.ondatv.ui.common.dpadFieldEscape
+import com.ondatv.ui.common.focusBorder
+import com.ondatv.ui.home.BrowseDestination
+import com.ondatv.ui.common.ambientBackground
+import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.Overscan
+
+/**
+ * Search across all three sections.
+ *
+ * Results are grouped into rows per section rather than merged into one list,
+ * because a channel, a film and a series are different things to act on and a
+ * mixed grid makes the user read every tile to find out which is which.
+ */
+@Composable
+fun SearchScreen(
+    viewModel: SearchViewModel,
+    playlistId: Long,
+    onNavigate: (BrowseDestination) -> Unit,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val fieldFocus = remember { FocusRequester() }
+
+    LaunchedEffect(playlistId) { viewModel.bind(playlistId) }
+    LaunchedEffect(Unit) { runCatching { fieldFocus.requestFocus() } }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .ambientBackground()
+            .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical)
+    ) {
+        SearchField(
+            value = state.query,
+            onValueChange = viewModel::setQuery,
+            modifier = Modifier.focusRequester(fieldFocus),
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        when {
+            state.query.trim().length < 2 -> StatusMessage(
+                text = "Search channels, movies and series",
+                detail = "Type at least two characters.",
+            )
+
+            state.isSearching && state.results.isEmpty -> StatusMessage(text = "Searching…")
+
+            state.results.isEmpty -> StatusMessage(
+                text = "Nothing matched that search",
+                detail = "Try a shorter or differently spelled term.",
+            )
+
+            else -> Column(Modifier.fillMaxSize()) {
+                if (state.results.live.isNotEmpty()) {
+                    SectionHeader("Channels")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(state.results.live, key = { it.streamId }) { channel ->
+                            ChannelCard(
+                                name = channel.name,
+                                logoUrl = channel.logoUrl,
+                                channelNumber = channel.num,
+                                onClick = { onNavigate(BrowseDestination.Channel(channel.streamId)) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+
+                if (state.results.movies.isNotEmpty()) {
+                    SectionHeader("Movies")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(state.results.movies, key = { it.streamId }) { movie ->
+                            PosterCard(
+                                title = movie.name,
+                                imageUrl = movie.posterUrl,
+                                subtitle = cardMeta(
+                                    movie.releaseDate?.take(4)
+                                        ?: state.metadata[PlaybackKeys.of(movie)]?.year,
+                                    primaryGenre(movie.genre),
+                                ),
+                                rating = movie.rating.takeIf { it > 0 }
+                                    ?: state.metadata[PlaybackKeys.of(movie)]?.rating,
+                                onClick = { onNavigate(BrowseDestination.Movie(movie.streamId)) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+
+                if (state.results.series.isNotEmpty()) {
+                    SectionHeader("Series")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(state.results.series, key = { it.seriesId }) { series ->
+                            PosterCard(
+                                title = series.name,
+                                imageUrl = series.posterUrl,
+                                subtitle = cardMeta(
+                                    series.releaseDate?.take(4)
+                                        ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.year,
+                                    primaryGenre(series.genre),
+                                ),
+                                rating = series.rating.takeIf { it > 0 }
+                                    ?: state.metadata[PlaybackKeys.series(series.playlistId, series.seriesId)]?.rating,
+                                onClick = { onNavigate(BrowseDestination.Series(series.seriesId)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(OndaSurface)
+            .focusBorder(if (focused) Color.White else Color.Transparent, radius = 7)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = "Search channels, movies and series",
+                style = MaterialTheme.typography.titleMedium,
+                color = OndaOnSurfaceMuted.copy(alpha = 0.6f),
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = MaterialTheme.typography.titleMedium.fontSize,
+            ),
+            cursorBrush = SolidColor(Color.White),
+            keyboardOptions = KeyboardOptions(
+                imeAction = ImeAction.Search,
+                autoCorrectEnabled = false,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .dpadFieldEscape()
+                .onFocusChanged { focused = it.isFocused },
+        )
+    }
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  IPTV panels are overwhelmingly plain HTTP, so cleartext stays permitted for
+  arbitrary user-entered hosts. This config exists to make that an explicit,
+  reviewable decision rather than a blanket manifest flag, and to keep the
+  system trust store (plus user-installed CAs, which self-hosted panels often
+  need) in play for the HTTPS hosts that do work.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

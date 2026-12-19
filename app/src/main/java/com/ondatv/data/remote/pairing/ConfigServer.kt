@@ -1,0 +1,364 @@
+package com.ondatv.data.remote.pairing
+
+import com.ondatv.data.model.Playlist
+import com.ondatv.data.remote.CatalogException
+import com.ondatv.data.settings.resolveActivePlaylist
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+
+/**
+ * What the page can do to the app. Called on the server's worker threads.
+ * A [CatalogException] is shown to the user; anything else is a generic error.
+ */
+internal interface ConfigHandler {
+    suspend fun playlists(): List<Playlist>
+    suspend fun savedKeys(): SavedKeys
+
+    /** Stores the given keys; null keeps the saved one. */
+    suspend fun applyKeys(tmdb: String?, tvdb: String?)
+
+    suspend fun addPlaylist(draft: Playlist): CatalogueLoad
+    suspend fun updatePlaylist(edited: Playlist): CatalogueLoad
+    suspend fun deletePlaylist(id: Long)
+
+    /** The stored choice of playlist to open, which may be unset or out of date. */
+    suspend fun activePlaylistId(): Long?
+
+    /** Stores that choice. What the TV is showing now does not change. */
+    suspend fun activatePlaylist(id: Long)
+
+    /** Called once the phone has its answer to a delete, so this may stop the server. */
+    fun onDeleteAnswered(id: Long)
+}
+
+/** What happened to the catalogue after a playlist was saved. */
+internal enum class CatalogueLoad {
+    STARTED,
+
+    /** Another load is running, and those are not queued. */
+    BUSY,
+
+    /** The connection did not change. */
+    NOT_NEEDED,
+}
+
+/**
+ * Limits guessing at a code shown on the TV: after [MAX_FAILURES] wrong codes in
+ * a row from one client, every attempt from it is refused for [LOCKOUT_MS].
+ *
+ * Counted per client (its address), so that one device on the network guessing
+ * away cannot lock out the others.
+ *
+ * Not thread-safe: the caller must hold one lock over checking the code, this,
+ * and replacing the code. The time is passed in so that tests need not wait.
+ */
+internal class UnlockGuard {
+
+    enum class Verdict {
+        ACCEPTED,
+        WRONG,
+
+        /** This failure used up the budget: the code must be replaced now. */
+        LOCKOUT_STARTED,
+
+        /** Refused without regard to the code, and not counted. */
+        LOCKED_OUT,
+    }
+
+    private class Client {
+        var failures = 0
+        var lockedAt: Long? = null
+
+        // A range, not "before the end": a TV often corrects its clock after
+        // booting, and a step back must not stretch a minute into hours.
+        fun isLocked(nowMillis: Long) = lockedAt?.let { nowMillis - it in 0 until LOCKOUT_MS } == true
+    }
+
+    /** Only clients with failures to remember, the least recently seen first. */
+    private val clients = LinkedHashMap<String, Client>(16, 0.75f, true)
+
+    internal val trackedClients: Int get() = clients.size
+
+    fun attempt(key: String, codeMatches: Boolean, nowMillis: Long): Verdict {
+        val known = clients[key]
+        if (known != null && known.isLocked(nowMillis)) return Verdict.LOCKED_OUT
+        // Nothing to remember after a success, nor of a lockout that is over.
+        if (codeMatches || known?.lockedAt != null) clients.remove(key)
+        if (codeMatches) return Verdict.ACCEPTED
+
+        val client = clients.getOrPut(key) { Client() }
+        val locks = ++client.failures >= MAX_FAILURES
+        if (locks) client.lockedAt = nowMillis
+        if (locks || clients.size > MAX_CLIENTS) prune(nowMillis)
+        return if (locks) Verdict.LOCKOUT_STARTED else Verdict.WRONG
+    }
+
+    /**
+     * Drops lockouts that are over and then, past [MAX_CLIENTS], whoever has
+     * been quiet longest: a few failures never expire by themselves, and one
+     * device can have any number of IPv6 addresses.
+     */
+    private fun prune(nowMillis: Long) {
+        clients.values.removeAll { it.lockedAt != null && !it.isLocked(nowMillis) }
+        while (clients.size > MAX_CLIENTS) clients.remove(clients.keys.first())
+    }
+
+    internal companion object {
+        // Room for a person to mistype digits read off a TV, and a short wait if
+        // they do run out. For a script it means about five guesses a minute at
+        // a million codes, with a new code each time.
+        const val MAX_FAILURES = 5
+        const val LOCKOUT_MS = 60_000L
+
+        // Far more than the devices on a home network.
+        const val MAX_CLIENTS = 256
+
+        const val LOCKED_OUT_MESSAGE =
+            "Too many wrong codes — wait a minute, then enter the code shown on the TV."
+    }
+}
+
+/**
+ * Serves the page that manages API keys and playlists from a phone while
+ * Settings is open on the TV.
+ *
+ * The same posture as [PairingServer] (LAN-only, plain HTTP, nothing logged),
+ * but it changes things without a confirmation on the TV, so more is asked of
+ * the visitor:
+ *  - Without a session there is only the code prompt, which says nothing about
+ *    what is configured.
+ *  - The code on the TV opens one session and is then replaced. A session is a
+ *    random token in a SameSite cookie, so another site open on the phone
+ *    cannot submit these forms. Tokens exist only in this object, and end with
+ *    [stop].
+ *  - Repeated wrong codes lock that client out for a while and replace the code;
+ *    see [UnlockGuard].
+ *  - Saved passwords, keys and secret addresses are never sent to the phone.
+ */
+internal class ConfigServer(
+    private val handler: ConfigHandler,
+    /** Wall-clock milliseconds; replaced in tests. */
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+
+    private val _info = MutableStateFlow<PairingInfo?>(null)
+
+    /** The address and current code, or null while there is nothing to connect to. */
+    val info: StateFlow<PairingInfo?> = _info.asStateFlow()
+
+    private val lock = Any()
+    private val sessions = mutableListOf<String>()
+    private val unlockGuard = UnlockGuard()
+    private val http = LanHttpServer(
+        name = "config",
+        unreadablePage = {
+            unlockPageHtml("That request could not be read. Please go back and try again.")
+        },
+        respond = ::respond,
+    )
+
+    /**
+     * Starts serving. Does nothing if already running, if the device has no
+     * LAN address, or after [stop].
+     */
+    fun start(): Unit = synchronized(lock) {
+        val address = http.start() ?: return
+        _info.value = PairingInfo(address.host, address.port, generatePairingCode())
+    }
+
+    /** Stops serving for good, ending every session. */
+    fun stop(): Unit = synchronized(lock) {
+        _info.value = null
+        sessions.clear()
+        http.stop()
+    }
+
+    private fun respond(request: Request): Response {
+        val unlocked = hasSession(request)
+        val post: ((Map<String, String>) -> Response)? = when (request.path) {
+            "/" -> null
+            "/unlock" -> { fields -> unlock(request, fields) }
+            "/keys" -> ::saveKeys
+            "/playlists/add" -> ::add
+            "/playlists/edit" -> ::edit
+            "/playlists/delete" -> ::delete
+            "/playlists/activate" -> ::activate
+            else -> return Response("404 Not Found", homePage(unlocked))
+        }
+        if (post == null) {
+            return if (request.method == "GET") {
+                Response("200 OK", homePage(unlocked))
+            } else {
+                Response("405 Method Not Allowed", homePage(unlocked), "Allow: GET")
+            }
+        }
+        if (request.method != "POST") {
+            return Response("405 Method Not Allowed", homePage(unlocked), "Allow: POST")
+        }
+        // Reloading the page that /unlock returned sends the used code again.
+        // A browser that is already in should not be thrown out for that.
+        if (request.path == "/unlock" && unlocked) return Response("200 OK", homePage(true))
+        if (request.path != "/unlock" && !unlocked) {
+            return Response("403 Forbidden", unlockPageHtml("Enter the code shown on the TV first."))
+        }
+        val fields = try {
+            parseFormBody(request.body)
+        } catch (_: IllegalArgumentException) {
+            throw BadRequest("400 Bad Request")
+        }
+        return post(fields)
+    }
+
+    private fun hasSession(request: Request): Boolean {
+        val token = sessionTokenFrom(request.cookies)?.toByteArray() ?: return false
+        return synchronized(lock) {
+            sessions.any { MessageDigest.isEqual(it.toByteArray(), token) }
+        }
+    }
+
+    private fun homePage(unlocked: Boolean): String =
+        if (unlocked) configPage() else unlockPageHtml()
+
+    private fun configPage(error: String? = null, rejected: RejectedForm? = null): String =
+        runBlocking {
+            val playlists = handler.playlists()
+            val active = resolveActivePlaylist(handler.activePlaylistId(), playlists)
+            configPageHtml(playlists, handler.savedKeys(), error, rejected, activeId = active?.id)
+        }
+
+    private fun unlock(request: Request, fields: Map<String, String>): Response {
+        val token = generateSessionToken()
+        // Checked, counted and replaced under one lock, so that two phones
+        // sending the same code at once cannot both get in, nor two guessers
+        // share one failure.
+        synchronized(lock) {
+            val current = _info.value ?: return wrongCode()
+            val matches = isPairingCodeValid(fields[PairingFields.CODE].orEmpty(), current.code)
+            when (unlockGuard.attempt(request.remoteAddress, matches, clock())) {
+                UnlockGuard.Verdict.ACCEPTED -> {
+                    _info.value = current.copy(code = generatePairingCode())
+                    sessions += token
+                }
+                UnlockGuard.Verdict.WRONG -> return wrongCode()
+                UnlockGuard.Verdict.LOCKOUT_STARTED -> {
+                    _info.value = current.copy(code = replacePairingCode(current.code))
+                    return lockedOut()
+                }
+                UnlockGuard.Verdict.LOCKED_OUT -> return lockedOut()
+            }
+        }
+        return Response("200 OK", configPage(), sessionCookieHeader(token))
+    }
+
+    private fun wrongCode() =
+        Response("403 Forbidden", unlockPageHtml("That code does not match the one on the TV."))
+
+    /** The same whatever code was sent, so that guessing on during a lockout teaches nothing. */
+    private fun lockedOut() = Response(
+        "429 Too Many Requests",
+        unlockPageHtml(UnlockGuard.LOCKED_OUT_MESSAGE),
+    )
+
+    private fun saveKeys(fields: Map<String, String>): Response {
+        val tmdb = keyDecision(
+            fields[ConfigFields.TMDB_KEY].orEmpty(), ConfigFields.CLEAR_TMDB in fields,
+        )
+        val tvdb = keyDecision(
+            fields[ConfigFields.TVDB_KEY].orEmpty(), ConfigFields.CLEAR_TVDB in fields,
+        )
+        return attempt(rejected = null) {
+            handler.applyKeys(tmdb, tvdb)
+            success("Keys saved", "Descriptions are fetched as titles are opened.")
+        }
+    }
+
+    private fun add(fields: Map<String, String>): Response {
+        val rejected = RejectedForm(playlistId = null, fields)
+        return when (val form = playlistToAdd(fields)) {
+            is PlaylistForm.Invalid -> refuse(form.message, rejected)
+            is PlaylistForm.Valid -> attempt(rejected) {
+                val load = handler.addPlaylist(form.playlist)
+                success("Playlist added", "\"${form.playlist.name}\" was added. ${describe(load)}")
+            }
+        }
+    }
+
+    private fun edit(fields: Map<String, String>): Response {
+        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
+        val rejected = RejectedForm(existing.id, fields)
+        return when (val form = playlistToUpdate(existing, fields)) {
+            is PlaylistForm.Invalid -> refuse(form.message, rejected)
+            is PlaylistForm.Valid -> attempt(rejected) {
+                val load = handler.updatePlaylist(form.playlist)
+                success("Changes saved", "\"${form.playlist.name}\" was updated. ${describe(load)}")
+            }
+        }
+    }
+
+    private fun delete(fields: Map<String, String>): Response {
+        deleteRefusal(fields)?.let { return refuse(it) }
+        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
+        return attempt(rejected = null) {
+            handler.deletePlaylist(existing.id)
+            Response(
+                "200 OK",
+                configSuccessHtml("Playlist deleted", "\"${existing.name}\" and its catalogue were removed."),
+                afterSent = { handler.onDeleteAnswered(existing.id) },
+            )
+        }
+    }
+
+    private fun activate(fields: Map<String, String>): Response {
+        val existing = existingPlaylist(fields) ?: return refuse(PLAYLIST_GONE)
+        return attempt(rejected = null) {
+            handler.activatePlaylist(existing.id)
+            success(
+                "Opening playlist changed",
+                "OndaTV will open \"${existing.name}\" the next time it starts. " +
+                    "To switch right away, choose Open next to it in Settings on the TV.",
+            )
+        }
+    }
+
+    private fun existingPlaylist(fields: Map<String, String>): Playlist? {
+        val id = fields[ConfigFields.ID]?.toLongOrNull() ?: return null
+        return runBlocking { handler.playlists() }.firstOrNull { it.id == id }
+    }
+
+    private fun success(title: String, message: String) =
+        Response("200 OK", configSuccessHtml(title, message))
+
+    private fun refuse(message: String, rejected: RejectedForm? = null) =
+        Response("422 Unprocessable Entity", configPage(message, rejected))
+
+    /** Runs a change, turning a failure into the page with an explanation. */
+    private fun attempt(rejected: RejectedForm?, change: suspend () -> Response): Response =
+        try {
+            runBlocking { change() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            throw e // stop() was called; there is no one left to answer.
+        } catch (e: Exception) {
+            // Only messages written for the user, and those masked: others,
+            // such as a URL parser's, can quote a submitted address.
+            val message = (e as? CatalogException)?.message?.let(::maskCredentials)
+            refuse(message ?: "Something went wrong. Check the details and try again.", rejected)
+        }
+
+    private fun describe(load: CatalogueLoad): String = when (load) {
+        CatalogueLoad.STARTED -> "Now loading its catalogue on the TV."
+        CatalogueLoad.BUSY ->
+            "The TV is busy loading a catalogue, so this one was not loaded. " +
+                "Refresh it on the TV when that has finished."
+        CatalogueLoad.NOT_NEEDED -> ""
+    }
+
+    private companion object {
+        const val PLAYLIST_GONE = "That playlist no longer exists."
+    }
+}

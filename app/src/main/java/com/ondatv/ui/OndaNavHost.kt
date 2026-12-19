@@ -1,0 +1,406 @@
+package com.ondatv.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import com.ondatv.AppContainer
+import com.ondatv.data.model.ContentKind
+import com.ondatv.data.model.Playlist
+import com.ondatv.data.repo.CatalogRepository
+import com.ondatv.data.repo.PlaybackKeys
+import com.ondatv.data.remote.xtream.XtreamUrls
+import com.ondatv.data.settings.resolveActivePlaylist
+import com.ondatv.ui.common.StatusMessage
+import com.ondatv.ui.detail.DetailScreen
+import com.ondatv.ui.detail.DetailTarget
+import com.ondatv.ui.detail.DetailViewModel
+import com.ondatv.ui.home.BrowseDestination
+import com.ondatv.ui.home.BrowseViewModel
+import com.ondatv.ui.home.HomeScreen
+import com.ondatv.ui.onboarding.OnboardingScreen
+import com.ondatv.ui.onboarding.OnboardingViewModel
+import com.ondatv.ui.player.PlaybackHandoff
+import com.ondatv.ui.player.PlaybackRequest
+import com.ondatv.ui.player.PlayerScreen
+import com.ondatv.ui.player.PlayerViewModel
+import com.ondatv.ui.search.SearchScreen
+import com.ondatv.ui.search.SearchViewModel
+import com.ondatv.ui.settings.SettingsScreen
+import com.ondatv.ui.settings.SettingsViewModel
+
+private object Routes {
+    const val LOADING = "loading"
+    const val ONBOARDING = "onboarding"
+    const val HOME = "home/{playlistId}"
+    const val SEARCH = "search/{playlistId}"
+    const val SETTINGS = "settings/{playlistId}"
+    const val CHANNEL = "channel/{playlistId}/{streamId}"
+    const val MOVIE = "movie/{playlistId}/{streamId}"
+    const val SERIES = "series/{playlistId}/{seriesId}"
+    const val PLAYER = "player"
+
+    fun home(id: Long) = "home/$id"
+    fun search(id: Long) = "search/$id"
+    fun settings(id: Long) = "settings/$id"
+    fun channel(playlistId: Long, streamId: Int) = "channel/$playlistId/$streamId"
+    fun movie(playlistId: Long, streamId: Int) = "movie/$playlistId/$streamId"
+    fun series(playlistId: Long, seriesId: Int) = "series/$playlistId/$seriesId"
+}
+
+/**
+ * The app's navigation graph.
+ *
+ * The start destination is decided asynchronously — whether a playlist exists
+ * is a database read — so the graph opens on a loading route and replaces it,
+ * rather than guessing and then flashing the wrong screen.
+ */
+@Composable
+fun OndaNavHost(container: AppContainer) {
+    val navController = rememberNavController()
+    val handoff = remember { PlaybackHandoff() }
+    // Some destinations (a Continue Watching episode) have to be resolved
+    // against the local catalogue before they can be navigated to, so
+    // navigation happens on a scope rather than in the click handler itself.
+    val navScope = rememberCoroutineScope()
+    var startResolved by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val existing = container.openingPlaylist()
+        startResolved = true
+        navController.navigate(
+            if (existing != null) Routes.home(existing.id) else Routes.ONBOARDING
+        ) {
+            popUpTo(Routes.LOADING) { inclusive = true }
+        }
+    }
+
+    // Guide data ages out a day or so after a sync, so refresh it on every
+    // return to the foreground (ON_START is re-delivered when the observer is
+    // added, which covers the first open too) and every 30 minutes while the
+    // app stays open. Each check is one Room read; see AutoSyncPolicy.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                navScope.launch { container.autoSyncIfNeeded() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30 * 60 * 1000L)
+            container.autoSyncIfNeeded()
+        }
+    }
+
+    NavHost(navController = navController, startDestination = Routes.LOADING) {
+
+        composable(Routes.LOADING) {
+            StatusMessage(text = if (startResolved) "" else "OndaTV")
+        }
+
+        composable(Routes.ONBOARDING) {
+            val viewModel: OnboardingViewModel = viewModel(
+                factory = factory { OnboardingViewModel(container.playlists, container.sync) }
+            )
+            OnboardingScreen(
+                viewModel = viewModel,
+                onDone = { playlistId ->
+                    navScope.launch {
+                        // Stored before leaving, so that being closed right
+                        // after still opens on the new playlist next time.
+                        container.settings.setActivePlaylistId(playlistId)
+                        navController.navigate(Routes.home(playlistId)) {
+                            popUpTo(Routes.ONBOARDING) { inclusive = true }
+                        }
+                    }
+                },
+            )
+        }
+
+        composable(
+            Routes.HOME,
+            arguments = listOf(navArgument("playlistId") { type = NavType.LongType }),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val viewModel: BrowseViewModel = viewModel(
+                factory = factory {
+                    BrowseViewModel(container.catalog, container.sync, container.metadata, container.settings)
+                }
+            )
+            HomeScreen(
+                viewModel = viewModel,
+                playlistId = playlistId,
+                onOpenSearch = { navController.navigate(Routes.search(playlistId)) },
+                onOpenSettings = { navController.navigate(Routes.settings(playlistId)) },
+                onNavigate = { destination ->
+                    navScope.launch { navController.navigateToDetail(container.catalog, playlistId, destination, handoff) }
+                },
+            )
+        }
+
+        composable(
+            Routes.SEARCH,
+            arguments = listOf(navArgument("playlistId") { type = NavType.LongType }),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val viewModel: SearchViewModel = viewModel(
+                factory = factory { SearchViewModel(container.catalog, container.metadata, container.settings) }
+            )
+            SearchScreen(
+                viewModel = viewModel,
+                playlistId = playlistId,
+                onNavigate = { destination ->
+                    navScope.launch { navController.navigateToDetail(container.catalog, playlistId, destination, handoff) }
+                },
+            )
+        }
+
+        composable(
+            Routes.SETTINGS,
+            arguments = listOf(navArgument("playlistId") { type = NavType.LongType }),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val viewModel: SettingsViewModel = viewModel(
+                factory = factory {
+                    SettingsViewModel(
+                        container.catalog,
+                        container.playlists,
+                        container.sync,
+                        container.settings,
+                        container.metadata,
+                    )
+                }
+            )
+            SettingsScreen(
+                viewModel = viewModel,
+                playlistId = playlistId,
+                onPlaylistRemoved = {
+                    navScope.launch {
+                        val next = container.openingPlaylist()
+                        navController.navigate(
+                            if (next != null) Routes.home(next.id) else Routes.ONBOARDING
+                        ) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                },
+                // The whole stack goes: every screen on it belongs to the
+                // playlist being left.
+                onSwitchPlaylist = { id ->
+                    navController.navigate(Routes.home(id)) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable(
+            Routes.CHANNEL,
+            arguments = listOf(
+                navArgument("playlistId") { type = NavType.LongType },
+                navArgument("streamId") { type = NavType.IntType },
+            ),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val streamId = entry.arguments?.getInt("streamId") ?: return@composable
+            DetailRoute(
+                container = container,
+                target = DetailTarget.Channel(playlistId, streamId),
+                handoff = handoff,
+                onPlay = { navController.navigate(Routes.PLAYER) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            Routes.MOVIE,
+            arguments = listOf(
+                navArgument("playlistId") { type = NavType.LongType },
+                navArgument("streamId") { type = NavType.IntType },
+            ),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val streamId = entry.arguments?.getInt("streamId") ?: return@composable
+            DetailRoute(
+                container = container,
+                target = DetailTarget.MovieTarget(playlistId, streamId),
+                handoff = handoff,
+                onPlay = { navController.navigate(Routes.PLAYER) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            Routes.SERIES,
+            arguments = listOf(
+                navArgument("playlistId") { type = NavType.LongType },
+                navArgument("seriesId") { type = NavType.IntType },
+            ),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId") ?: return@composable
+            val seriesId = entry.arguments?.getInt("seriesId") ?: return@composable
+            DetailRoute(
+                container = container,
+                target = DetailTarget.SeriesTarget(playlistId, seriesId),
+                handoff = handoff,
+                onPlay = { navController.navigate(Routes.PLAYER) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.PLAYER) {
+            // Peeked rather than taken: a recomposition of this route must not
+            // find the request already consumed and show an error instead of
+            // the video.
+            val request = handoff.peek()
+            if (request == null) {
+                StatusMessage(text = "Nothing to play")
+                return@composable
+            }
+            val viewModel: PlayerViewModel = viewModel(
+                factory = factory { PlayerViewModel(container.catalog, container.settings) }
+            )
+            PlayerScreen(
+                viewModel = viewModel,
+                request = request,
+                onExit = { navController.popBackStack() },
+            )
+        }
+    }
+}
+
+/** The playlist to open now, or null when there is none and onboarding is due. */
+private suspend fun AppContainer.openingPlaylist(): Playlist? =
+    resolveActivePlaylist(settings.currentActivePlaylistId(), catalog.playlists().first())
+
+@Composable
+private fun DetailRoute(
+    container: AppContainer,
+    target: DetailTarget,
+    handoff: PlaybackHandoff,
+    onPlay: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val viewModel: DetailViewModel = viewModel(
+        key = target.toString(),
+        factory = factory { DetailViewModel(container.catalog, container.metadata, container.settings) },
+    )
+    DetailScreen(
+        viewModel = viewModel,
+        target = target,
+        onPlay = { request ->
+            handoff.offer(request)
+            onPlay()
+        },
+        onBack = onBack,
+    )
+}
+
+/**
+ * Routes a tile press.
+ *
+ * A Continue Watching tile carries only its media key, so it is resolved back
+ * into the title it points at here rather than storing a second copy of the
+ * destination alongside the progress row.
+ *
+ * Episode keys are the interesting case: the progress row is per episode, so
+ * landing on the series page would lose the resume point. The episode is read
+ * back from the local cache and handed straight to the player, resuming where
+ * the viewer stopped. Anything unresolvable is a no-op rather than a wrong
+ * destination — but a key the app itself wrote should always resolve.
+ */
+private suspend fun androidx.navigation.NavController.navigateToDetail(
+    catalog: CatalogRepository,
+    playlistId: Long,
+    destination: BrowseDestination,
+    handoff: PlaybackHandoff,
+) {
+    when (destination) {
+        is BrowseDestination.Channel -> navigate(Routes.channel(playlistId, destination.streamId))
+        is BrowseDestination.ChannelNow -> {
+            val stream = catalog.liveStream(playlistId, destination.streamId) ?: return
+            val playlist = catalog.playlist(playlistId) ?: return
+            val now = catalog.nowAndNext(playlist, stream, limit = 1)
+                .firstOrNull { it.isLiveAt(System.currentTimeMillis()) }
+            handoff.offer(
+                PlaybackRequest(
+                    url = XtreamUrls.live(playlist, stream),
+                    title = stream.name,
+                    subtitle = now?.title,
+                    mediaKey = PlaybackKeys.of(stream),
+                    playlistId = playlistId,
+                    kind = ContentKind.LIVE,
+                    posterUrl = stream.logoUrl,
+                ),
+            )
+            navigate(Routes.PLAYER)
+        }
+        is BrowseDestination.Movie -> navigate(Routes.movie(playlistId, destination.streamId))
+        is BrowseDestination.Series -> navigate(Routes.series(playlistId, destination.seriesId))
+        is BrowseDestination.ResumeKey -> {
+            // `kind:playlistId:id` — the id is the remainder of the key, and
+            // is only parsed as a number for the kinds whose routes take one:
+            // an episode id is a provider string, and rejecting a key for not
+            // being numeric would strand exactly the rows this branch exists
+            // to resume.
+            val parts = destination.mediaKey.split(":", limit = 3)
+            if (parts.size != 3) return
+            val rawId = parts[2]
+            when (parts[0]) {
+                "movie" -> rawId.toIntOrNull()?.let { navigate(Routes.movie(playlistId, it)) }
+                "live" -> rawId.toIntOrNull()?.let { navigate(Routes.channel(playlistId, it)) }
+                "series" -> rawId.toIntOrNull()?.let { navigate(Routes.series(playlistId, it)) }
+                "episode" -> {
+                    val episode = catalog.episode(playlistId, rawId) ?: return
+                    val playlist = catalog.playlist(playlistId) ?: return
+                    val series = catalog.seriesById(playlistId, episode.seriesId)
+                    val resume = catalog.progressFor(destination.mediaKey)?.positionMs ?: 0L
+                    handoff.offer(
+                        PlaybackRequest(
+                            url = XtreamUrls.episode(playlist, episode),
+                            title = series?.name?.let { "$it — ${episode.title}" } ?: episode.title,
+                            subtitle = "Season ${episode.season}, episode ${episode.episodeNum}",
+                            mediaKey = destination.mediaKey,
+                            playlistId = playlistId,
+                            kind = ContentKind.SERIES,
+                            posterUrl = episode.stillUrl ?: series?.posterUrl,
+                            startPositionMs = resume,
+                        ),
+                    )
+                    navigate(Routes.PLAYER)
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+/** Minimal ViewModel factory, since the graph is wired by hand. */
+private inline fun <reified VM : ViewModel> factory(
+    crossinline provider: () -> VM,
+): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = provider() as T
+}

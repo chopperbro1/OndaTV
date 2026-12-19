@@ -1,0 +1,26 @@
+# Build output
+build/
+.gradle/
+*.apk
+*.aab
+
+# Local SDK path — machine-specific, never committed
+local.properties
+
+# Release signing material — machine-local, never committed. Losing the
+# keystore means no future update can be installed over an existing release.
+keystore.properties
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.kotlin/
+
+# OS
+.DS_Store
+
+# Captures and scratch output
+*.log
+/captures/

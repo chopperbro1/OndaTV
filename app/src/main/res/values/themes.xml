@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      A bare splash-safe theme. All real styling lives in Compose
+      (ui/theme/Theme.kt); this only avoids a white flash before the first
+      frame and keeps the activity full-screen on TV.
+    -->
+    <style name="Theme.OndaTV" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/onda_background</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

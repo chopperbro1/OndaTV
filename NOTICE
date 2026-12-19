@@ -1,0 +1,64 @@
+OndaTV
+======
+
+Copyright (C) 2026 The OndaTV authors         (this work)
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See LICENSE for the full text.
+
+
+Protocol reference
+------------------
+
+OndaTV's M3U parsing and classification, and its Xtream Codes JSON handling,
+response parsing and URL construction, were rewritten with reference to
+OpenTV's implementation of those public formats:
+
+    OpenTV
+    Copyright (C) 2026 The OpenTV Contributors
+    https://github.com/opentvproject/opentv
+
+licensed under the GNU General Public License, version 3 or later
+(GPL-3.0-or-later). Each rewritten source file carries a comment crediting
+OpenTV.
+
+Third-party dependencies
+------------------------
+
+This project depends on, but does not redistribute the source of, the
+following, each under the Apache License 2.0:
+
+  - AndroidX, including Core, Activity, Lifecycle, Navigation, DataStore,
+    Compose, Compose for TV (androidx.tv:tv-material) and Room
+    Copyright (C) The Android Open Source Project
+  - AndroidX Media3 / ExoPlayer, including the HLS and OkHttp data source
+    modules — Copyright (C) The Android Open Source Project
+  - OkHttp and Okio — Copyright (C) Square, Inc.
+  - Moshi — Copyright (C) Square, Inc.
+  - Coil — Copyright (C) Coil Contributors
+  - ZXing core — Copyright (C) ZXing authors
+
+The Kotlin standard library and coroutines are Copyright (C) JetBrains s.r.o.
+and Kotlin Programming Language contributors, under the Apache License 2.0.
+
+JUnit 4 is used by the unit tests only, is not shipped in the application, and
+is under the Eclipse Public License 1.0.
+
+Metadata services
+-----------------
+
+The application can fetch descriptions and artwork from two third-party
+services, using an API key that the user supplies themselves. No key is
+shipped with this software, and neither service is required to use it.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+Film metadata and images are provided by The Movie Database
+(https://www.themoviedb.org). TMDB is a trademark of its respective owner.
+
+Series metadata and images are provided by TheTVDB
+(https://thetvdb.com). TheTVDB is a trademark of its respective owner.
+
+Metadata retrieved from these services remains subject to their respective
+terms of use, and is not covered by this project's licence.
