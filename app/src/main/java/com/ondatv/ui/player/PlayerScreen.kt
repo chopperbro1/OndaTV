@@ -1,73 +1,70 @@
 package com.ondatv.ui.player
 
-import androidx.annotation.OptIn
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.tv.material3.Icon
-import com.ondatv.ui.theme.OndaAccent
-import com.ondatv.ui.theme.OndaGlass
-import com.ondatv.ui.theme.OndaInk
-import com.ondatv.ui.theme.OndaMetrics
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -78,13 +75,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.Button
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.ondatv.MainActivity
 import com.ondatv.ui.common.LiveBadge
-import com.ondatv.ui.common.ProgressStripe
+import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.OndaButtonVariant
+import com.ondatv.ui.common.OndaSpinner
+import com.ondatv.ui.common.focusLift
+import com.ondatv.ui.common.focusRing
+import com.ondatv.ui.common.hairlineBorder
+import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaFocus
+import com.ondatv.ui.theme.OndaHairlineStrong
+import com.ondatv.ui.theme.OndaInk
+import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaLiveSoft
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaOnSurfaceSecondary
+import com.ondatv.ui.theme.OndaRadius
+import com.ondatv.ui.theme.OndaScrims
+import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.Overscan
 import kotlinx.coroutines.delay
 
@@ -361,18 +374,19 @@ fun PlayerScreen(
         )
 
         if (state.isStalled && state.error == null && !inPip) {
+            val stallShape = RoundedCornerShape(OndaRadius.xl)
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .background(
-                        Color.Black.copy(alpha = if (state.isReconnecting) 0.72f else 0.5f),
-                        RoundedCornerShape(OndaMetrics.cornerRadius),
-                    )
-                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                    .shadow(16.dp, stallShape, clip = false)
+                    .clip(stallShape)
+                    .background(OndaSurface.copy(alpha = if (state.isReconnecting) 0.92f else 0.82f))
+                    .hairlineBorder(OndaHairlineStrong, stallShape)
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                OndaSpinner()
-                Spacer(Modifier.height(12.dp))
+                OndaSpinner(size = 34.dp, strokeWidth = 3.dp)
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = if (state.isReconnecting) "Reconnecting…" else "Buffering…",
                     style = MaterialTheme.typography.titleMedium,
@@ -394,38 +408,84 @@ fun PlayerScreen(
         }
 
         state.error?.takeIf { !inPip }?.let { message ->
+            val dialogShape = RoundedCornerShape(OndaRadius.xl)
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.82f))
-                    .padding(32.dp),
+                    .widthIn(min = 340.dp, max = 500.dp)
+                    .shadow(22.dp, dialogShape, clip = false)
+                    .clip(dialogShape)
+                    .background(OndaSurfaceElevated.copy(alpha = 0.96f))
+                    .hairlineBorder(OndaLive.copy(alpha = 0.42f), dialogShape)
+                    .padding(horizontal = 32.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(OndaLiveSoft)
+                        .hairlineBorder(OndaLive.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = OndaLive,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = "Playback failed",
                     style = MaterialTheme.typography.headlineSmall,
                     color = Color.White,
+                    textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = OndaOnSurfaceMuted,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(22.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
+                    OndaButton(
                         onClick = viewModel::retry,
+                        variant = OndaButtonVariant.Primary,
                         modifier = Modifier.focusRequester(errorFocusRequester),
                     ) { Text("Try again") }
-                    Button(onClick = onExit) { Text("Back") }
+                    OndaButton(
+                        onClick = onExit,
+                        variant = OndaButtonVariant.Secondary,
+                    ) { Text("Back") }
                 }
             }
         }
 
         // In PiP the system window controls own focus and the app window is
         // tiny; the overlays return when the window is expanded again.
-        if (state.controlsVisible && !inPip) {
+        val overlayVisible = state.controlsVisible && !inPip
+        AnimatedVisibility(
+            visible = overlayVisible,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 4 },
+            exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { -it / 4 },
+            modifier = Modifier.align(Alignment.TopStart),
+        ) {
+            TopOverlay(state = state)
+        }
+
+        AnimatedVisibility(
+            visible = overlayVisible,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 4 },
+            exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { it / 4 },
+            modifier = Modifier.align(Alignment.BottomStart),
+        ) {
             Controls(
                 state = state,
                 viewModel = viewModel,
@@ -433,7 +493,51 @@ fun PlayerScreen(
                 transportFocused = transportFocused,
                 onTransportFocusChanged = { transportFocused = it },
                 onPictureInPicture = enterPip,
-                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopOverlay(
+    state: PlayerUiState,
+    modifier: Modifier = Modifier,
+) {
+    val request = state.request ?: return
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(OndaScrims.playerTop)
+            .padding(
+                start = Overscan.horizontal,
+                end = Overscan.horizontal,
+                top = Overscan.vertical,
+                bottom = 36.dp,
+            )
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (request.isLive) {
+                LiveBadge()
+                Spacer(Modifier.width(12.dp))
+            }
+            Text(
+                text = request.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        request.subtitle?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = OndaOnSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -456,71 +560,38 @@ private fun Controls(
             .fillMaxWidth()
             // A scrim, because white text over an arbitrary video frame is
             // unreadable about a third of the time.
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
-                )
-            )
+            .background(OndaScrims.playerBottom)
             .padding(
                 start = Overscan.horizontal,
                 end = Overscan.horizontal,
-                top = 48.dp,
+                top = 44.dp,
                 bottom = Overscan.vertical,
             )
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (request.isLive) {
-                LiveBadge()
-                Spacer(Modifier.height(0.dp))
-                Text("  ", style = MaterialTheme.typography.bodySmall)
-            }
-            Text(
-                text = request.title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        request.subtitle?.let {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodyMedium,
-                color = OndaOnSurfaceMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-
         if (!request.isLive && state.durationMs > 0) {
-            ProgressStripe(
-                progress = state.positionMs.toFloat() / state.durationMs,
-            )
+            val fraction = (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+            PlayerScrubber(progress = fraction)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     text = formatDuration(state.positionMs),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelLarge,
                     color = Color.White,
                 )
                 Text(
                     text = formatDuration(state.durationMs),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = OndaOnSurfaceMuted,
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
         }
 
         Row(
             Modifier
                 .focusGroup()
                 .onFocusChanged { onTransportFocusChanged(it.hasFocus) },
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!request.isLive) {
@@ -548,8 +619,9 @@ private fun Controls(
             // Absent rather than disabled until there is a key to store: an
             // episode whose series is unknown would offer a dead button.
             if (state.favoriteKey != null) {
-                Button(
+                OndaButton(
                     onClick = viewModel::toggleFavorite,
+                    variant = if (state.isFavorite) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
                     modifier = Modifier.onKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                         // Match the activation keys TransportButton accepts so
@@ -575,7 +647,7 @@ private fun Controls(
                 )
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
 
             // The hint stays, but only while the buttons are not in use — once
             // the viewer has found them it is just noise.
@@ -589,52 +661,52 @@ private fun Controls(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = OndaOnSurfaceMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
 
-/**
- * An indeterminate spinner.
- *
- * Hand-drawn because `tv-material` ships no progress indicator and pulling in
- * all of `compose-material3` for one arc is not worth the method count. A
- * moving indicator is the point: a still "Buffering…" cannot be told apart
- * from a hung app.
- */
+/** Pill-capped timeline scrubber with a crisp playhead dot. */
 @Composable
-private fun OndaSpinner(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "spinner")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "angle",
-    )
-    Canvas(modifier.size(26.dp)) {
-        val stroke = 2.dp.toPx()
-        val inset = stroke / 2
-        drawArc(
-            color = OndaAccent.copy(alpha = 0.22f),
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - stroke, size.height - stroke),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawArc(
-            color = OndaAccent,
-            startAngle = angle,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - stroke, size.height - stroke),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
+private fun PlayerScrubber(
+    progress: Float,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(14.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val thumbSize = 11.dp
+        val trackShape = RoundedCornerShape(50)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(trackShape)
+                .background(Color.White.copy(alpha = 0.24f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(clamped)
+                    .height(5.dp)
+                    .clip(trackShape)
+                    .background(OndaAccent)
+            )
+        }
+        val thumbOffset = ((maxWidth - thumbSize) * clamped).coerceAtLeast(0.dp)
+        Box(
+            Modifier
+                .offset(x = thumbOffset)
+                .size(thumbSize)
+                .shadow(4.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(Color.White)
         )
     }
 }
@@ -654,12 +726,28 @@ private fun TransportButton(
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val fill by animateColorAsState(
+        targetValue = if (focused) Color.White else OndaSurfaceElevated.copy(alpha = 0.80f),
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "transportFill",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (focused) OndaInk else Color.White,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "transportIcon",
+    )
     Box(
         modifier
-            .size(44.dp)
+            .focusLift(focused, scale = 1.08f, elevation = OndaFocus.buttonShadow, shape = CircleShape)
+            .size(46.dp)
             .onFocusChanged { focused = it.isFocused }
             .clip(CircleShape)
-            .background(if (focused) Color.White else OndaGlass)
+            .background(fill)
+            .focusRing(
+                focused = focused,
+                shape = CircleShape,
+                restingColor = OndaHairlineStrong,
+            )
             .focusable(interactionSource = remember { MutableInteractionSource() })
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -680,7 +768,7 @@ private fun TransportButton(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (focused) OndaInk else Color.White,
+            tint = tint,
             modifier = Modifier.size(22.dp),
         )
     }

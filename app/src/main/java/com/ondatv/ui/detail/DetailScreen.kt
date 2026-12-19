@@ -1,13 +1,19 @@
 package com.ondatv.ui.detail
 
-import androidx.compose.foundation.focusGroup
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +24,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,32 +37,57 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import coil.compose.AsyncImage
 import com.ondatv.data.model.EpgListing
 import com.ondatv.data.model.Episode
-import com.ondatv.ui.common.autoFocus
+import com.ondatv.data.repo.PlaybackKeys
 import com.ondatv.ui.common.ArtworkImage
 import com.ondatv.ui.common.LiveBadge
+import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.OndaButtonVariant
+import com.ondatv.ui.common.OndaDivider
+import com.ondatv.ui.common.OndaSurfaceCard
 import com.ondatv.ui.common.ProgressStripe
 import com.ondatv.ui.common.SectionHeader
 import com.ondatv.ui.common.StatusMessage
-import com.ondatv.ui.common.focusBorder
+import com.ondatv.ui.common.ambientBackground
+import com.ondatv.ui.common.artworkShadow
+import com.ondatv.ui.common.autoFocus
+import com.ondatv.ui.common.focusLift
+import com.ondatv.ui.common.focusLiftScaleOnly
+import com.ondatv.ui.common.focusRing
 import com.ondatv.ui.common.focusableCard
+import com.ondatv.ui.common.hairlineBorder
 import com.ondatv.ui.home.guideTimeFormat
 import com.ondatv.ui.player.PlaybackRequest
 import com.ondatv.ui.player.formatDuration
-import com.ondatv.ui.common.ambientBackground
 import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaAccentBorder
+import com.ondatv.ui.theme.OndaAccentSoft
+import com.ondatv.ui.theme.OndaFocus
 import com.ondatv.ui.theme.OndaGlass
+import com.ondatv.ui.theme.OndaHairline
+import com.ondatv.ui.theme.OndaHairlineStrong
+import com.ondatv.ui.theme.OndaInk
+import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaOnSurfaceSecondary
+import com.ondatv.ui.theme.OndaRadius
+import com.ondatv.ui.theme.OndaScrims
 import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.OndaSurfaceVariant
 import com.ondatv.ui.theme.Overscan
 import java.text.SimpleDateFormat
@@ -76,24 +110,61 @@ fun DetailScreen(
 
     LaunchedEffect(target) { viewModel.load(target) }
 
+    val backdropUrl = state.metadata?.backdropUrl
+        ?: state.movie?.posterUrl
+        ?: state.series?.posterUrl
+    val isBackdropNative = state.metadata?.backdropUrl != null
+
     Box(
         Modifier
             .fillMaxSize()
             .ambientBackground()
     ) {
+        if (!backdropUrl.isNullOrBlank()) {
+            DetailBackdrop(url = backdropUrl, isBackdropNative = isBackdropNative)
+        }
+
         when {
             state.isLoading -> StatusMessage(text = "Loading…")
 
             state.error != null -> StatusMessage(
                 text = "Unavailable",
                 detail = state.error,
-                action = { Button(onClick = onBack) { Text("Back") } },
+                icon = Icons.Rounded.ErrorOutline,
+                iconTint = OndaLive,
+                action = {
+                    OndaButton(onClick = onBack, variant = OndaButtonVariant.Primary) {
+                        Text("Back")
+                    }
+                },
             )
 
             state.channel != null -> ChannelDetail(state, viewModel, onPlay)
             state.movie != null -> MovieDetail(state, viewModel, onPlay)
             state.series != null -> SeriesDetail(state, viewModel, onPlay)
         }
+    }
+}
+
+/**
+ * Dimmed artwork backdrop behind movie and series detail screens.
+ *
+ * Rendered via the existing Coil image loader and masked by two cheap linear
+ * gradient scrims so text stays high-contrast without any runtime blur cost.
+ */
+@Composable
+private fun DetailBackdrop(url: String, isBackdropNative: Boolean) {
+    Box(Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (isBackdropNative) 0.30f else 0.14f),
+        )
+        Box(Modifier.fillMaxSize().background(OndaScrims.heroHorizontal))
+        Box(Modifier.fillMaxSize().background(OndaScrims.heroVertical))
     }
 }
 
@@ -107,25 +178,30 @@ private fun ChannelDetail(
     val now = System.currentTimeMillis()
     // Wall-clock times in the viewer's own timezone.
     val clockFormat = remember(state.guideClock24Hour) { guideTimeFormat(state.guideClock24Hour) }
+    val artworkShape = RoundedCornerShape(OndaRadius.lg)
 
     Row(
         Modifier
             .fillMaxSize()
             .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical),
-        horizontalArrangement = Arrangement.spacedBy(40.dp),
+        horizontalArrangement = Arrangement.spacedBy(36.dp),
     ) {
-        Column(Modifier.width(360.dp)) {
+        Column(Modifier.width(340.dp)) {
             Box(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(OndaSurface)
+                    .shadow(14.dp, artworkShape, clip = false)
+                    .clip(artworkShape)
+                    .background(
+                        Brush.verticalGradient(listOf(OndaSurfaceElevated, OndaSurface))
+                    )
+                    .hairlineBorder(OndaHairlineStrong, artworkShape)
             ) {
                 ArtworkImage(
                     url = channel.logoUrl,
                     contentDescription = channel.name,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(28.dp),
@@ -135,8 +211,9 @@ private fun ChannelDetail(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 // Takes the width the Favorites button leaves, so the pair
                 // still lines up with the artwork above.
-                Button(
+                OndaButton(
                     onClick = { viewModel.channelRequest()?.let(onPlay) },
+                    variant = OndaButtonVariant.Primary,
                     modifier = Modifier.weight(1f).autoFocus(),
                 ) {
                     Text("Watch live")
@@ -145,29 +222,35 @@ private fun ChannelDetail(
             }
         }
 
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LiveBadge()
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = channel.name,
                     style = MaterialTheme.typography.headlineLarge,
+                    color = OndaOnSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
             if (state.guide.isEmpty()) {
-                Text(
-                    text = "No guide data for this channel.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OndaOnSurfaceMuted,
-                )
+                OndaSurfaceCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "No guide data for this channel.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OndaOnSurfaceMuted,
+                    )
+                }
             } else {
                 SectionHeader("Guide")
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
                     itemsIndexed(
                         items = state.guide,
                         key = { index, listing -> "${listing.id}-${listing.startMillis}-$index" },
@@ -183,23 +266,39 @@ private fun ChannelDetail(
 @Composable
 private fun GuideRow(listing: EpgListing, now: Long, clockFormat: SimpleDateFormat) {
     val isNow = listing.isLiveAt(now)
+    val shape = RoundedCornerShape(OndaRadius.md)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (isNow) OndaSurfaceVariant else Color.Transparent)
-            .padding(14.dp)
+            .clip(shape)
+            .background(if (isNow) OndaSurfaceVariant.copy(alpha = 0.90f) else OndaSurface.copy(alpha = 0.72f))
+            .hairlineBorder(
+                color = if (isNow) OndaLive.copy(alpha = 0.40f) else OndaHairline,
+                shape = shape,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isNow) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(14.dp)
+                        .clip(CircleShape)
+                        .background(OndaLive)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 text = clockFormat.format(listing.startMillis),
                 style = MaterialTheme.typography.labelMedium,
-                color = if (isNow) OndaAccent else OndaOnSurfaceMuted,
-                modifier = Modifier.width(78.dp),
+                color = if (isNow) OndaLive else OndaOnSurfaceMuted,
+                modifier = Modifier.width(if (isNow) 67.dp else 78.dp),
             )
             Text(
                 text = listing.title,
                 style = MaterialTheme.typography.titleSmall,
+                color = if (isNow) OndaOnSurface else OndaOnSurfaceSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -216,9 +315,10 @@ private fun GuideRow(listing: EpgListing, now: Long, clockFormat: SimpleDateForm
             )
         }
         if (isNow) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(9.dp))
             ProgressStripe(
                 progress = listing.progressAt(now),
+                color = OndaLive,
                 modifier = Modifier.padding(start = 78.dp),
             )
         }
@@ -232,18 +332,22 @@ private fun MovieDetail(
     onPlay: (PlaybackRequest) -> Unit,
 ) {
     val movie = state.movie ?: return
+    val posterShape = RoundedCornerShape(OndaRadius.lg)
 
     Row(
         Modifier
             .fillMaxSize()
             .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical),
-        horizontalArrangement = Arrangement.spacedBy(40.dp),
+        horizontalArrangement = Arrangement.spacedBy(36.dp),
     ) {
         Box(
             Modifier
-                .width(260.dp)
+                .width(240.dp)
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(12.dp))
+                .shadow(16.dp, posterShape, clip = false)
+                .clip(posterShape)
+                .background(OndaSurfaceVariant)
+                .hairlineBorder(OndaHairlineStrong, posterShape)
         ) {
             ArtworkImage(
                 url = movie.posterUrl ?: state.metadata?.posterUrl,
@@ -254,20 +358,22 @@ private fun MovieDetail(
 
         Column(
             Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
         ) {
             Text(
                 text = movie.name,
                 style = MaterialTheme.typography.headlineLarge,
+                color = OndaOnSurface,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             // The provider's own values first, TMDB's only where it left a
             // gap: the provider's data describes the file that will actually
             // play, and a mismatched lookup describing a different cut of the
             // film is worse than a blank.
             val fetched = state.metadata
-            MetaLine(
+            MetaPills(
                 listOfNotNull(
                     movie.releaseDate?.take(4) ?: fetched?.year,
                     movie.genre ?: fetched?.genres,
@@ -277,22 +383,27 @@ private fun MovieDetail(
                 )
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (state.resumeMs > 0) {
-                    Button(
+                    OndaButton(
                         onClick = { viewModel.movieRequest(resume = true)?.let(onPlay) },
+                        variant = OndaButtonVariant.Primary,
                         modifier = Modifier.autoFocus(),
                     ) {
                         Text("Resume from ${formatDuration(state.resumeMs)}")
                     }
-                    Button(onClick = { viewModel.movieRequest(resume = false)?.let(onPlay) }) {
+                    OndaButton(
+                        onClick = { viewModel.movieRequest(resume = false)?.let(onPlay) },
+                        variant = OndaButtonVariant.Secondary,
+                    ) {
                         Text("Start over")
                     }
                 } else {
-                    Button(
+                    OndaButton(
                         onClick = { viewModel.movieRequest(resume = false)?.let(onPlay) },
+                        variant = OndaButtonVariant.Primary,
                         modifier = Modifier.autoFocus(),
                     ) {
                         Text("Play")
@@ -304,12 +415,12 @@ private fun MovieDetail(
             val plot = movie.plot?.takeIf { it.isNotBlank() }
             val borrowedPlot = plot == null
             (plot ?: fetched?.overview)?.let {
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(22.dp))
                 Text(
                     text = it,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OndaOnSurfaceMuted,
-                    modifier = Modifier.width(820.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = OndaOnSurfaceSecondary,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (borrowedPlot) {
                     Spacer(Modifier.height(8.dp))
@@ -319,13 +430,18 @@ private fun MovieDetail(
                     Text(
                         text = "Description from The Movie Database",
                         style = MaterialTheme.typography.labelMedium,
-                        color = OndaOnSurfaceMuted.copy(alpha = 0.7f),
+                        color = OndaOnSurfaceMuted.copy(alpha = 0.72f),
                     )
                 }
             }
 
+            if (movie.director != null || movie.actors != null) {
+                Spacer(Modifier.height(18.dp))
+                OndaDivider()
+                Spacer(Modifier.height(14.dp))
+            }
+
             movie.director?.let {
-                Spacer(Modifier.height(16.dp))
                 Text(
                     text = "Director: $it",
                     style = MaterialTheme.typography.bodySmall,
@@ -340,7 +456,7 @@ private fun MovieDetail(
                     color = OndaOnSurfaceMuted,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(820.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -354,18 +470,23 @@ private fun SeriesDetail(
     onPlay: (PlaybackRequest) -> Unit,
 ) {
     val series = state.series ?: return
+    val posterShape = RoundedCornerShape(OndaRadius.lg)
 
     Column(
         Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
             Box(
                 Modifier
-                    .width(200.dp)
+                    .width(142.dp)
                     .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .shadow(14.dp, posterShape, clip = false)
+                    .clip(posterShape)
+                    .background(OndaSurfaceVariant)
+                    .hairlineBorder(OndaHairlineStrong, posterShape)
             ) {
                 ArtworkImage(
                     // A provider with no artwork at all is common; the
@@ -376,11 +497,17 @@ private fun SeriesDetail(
                 )
             }
 
-            Column(Modifier.fillMaxWidth()) {
-                Text(series.name, style = MaterialTheme.typography.headlineLarge)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = series.name,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = OndaOnSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.height(10.dp))
                 val fetched = state.metadata
-                MetaLine(
+                MetaPills(
                     listOfNotNull(
                         series.releaseDate?.take(4) ?: fetched?.year,
                         series.genre ?: fetched?.genres,
@@ -392,30 +519,27 @@ private fun SeriesDetail(
                 val plot = series.plot?.takeIf { it.isNotBlank() }
                 val borrowedPlot = plot == null
                 (plot ?: fetched?.overview)?.let {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = OndaOnSurfaceMuted,
-                        maxLines = 4,
+                        color = OndaOnSurfaceSecondary,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (borrowedPlot) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             text = "Description from TheTVDB",
                             style = MaterialTheme.typography.labelMedium,
-                            color = OndaOnSurfaceMuted.copy(alpha = 0.7f),
+                            color = OndaOnSurfaceMuted.copy(alpha = 0.72f),
                         )
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                // Above the season and episode rows, so Up from the episodes reaches it.
+                FavoriteButton(state.isFavorite, viewModel::toggleFavorite)
             }
-        }
-
-        Spacer(Modifier.height(20.dp))
-        // Above the episode row, so Up from the episodes reaches it.
-        Row(Modifier.padding(start = 240.dp)) {
-            FavoriteButton(state.isFavorite, viewModel::toggleFavorite)
         }
 
         Spacer(Modifier.height(20.dp))
@@ -429,7 +553,10 @@ private fun SeriesDetail(
 
             else -> {
                 if (state.seasons.size > 1) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
                         items(state.seasons) { season ->
                             SeasonChip(
                                 season = season,
@@ -438,7 +565,7 @@ private fun SeriesDetail(
                             )
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
 
                 LazyRow(
@@ -451,10 +578,19 @@ private fun SeriesDetail(
                         .focusGroup()
                         .autoFocus(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp),
                 ) {
                     items(state.episodesInSelectedSeason, key = { it.episodeId }) { episode ->
+                        val savedMs = state.episodeProgressMs[PlaybackKeys.of(episode)] ?: 0L
+                        val durationMs = (episode.durationSecs ?: 0) * 1000L
+                        val progress = if (savedMs > 0L && durationMs > 0L) {
+                            (savedMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
                         EpisodeCard(
                             episode = episode,
+                            progress = progress,
                             onClick = { viewModel.episodeRequest(episode)?.let(onPlay) },
                         )
                     }
@@ -470,7 +606,10 @@ private fun SeriesDetail(
  */
 @Composable
 private fun FavoriteButton(isFavorite: Boolean, onToggle: () -> Unit) {
-    Button(onClick = onToggle) {
+    OndaButton(
+        onClick = onToggle,
+        variant = if (isFavorite) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+    ) {
         Text(if (isFavorite) "★ In Favorites" else "☆ Add to Favorites")
     }
 }
@@ -478,38 +617,106 @@ private fun FavoriteButton(isFavorite: Boolean, onToggle: () -> Unit) {
 @Composable
 private fun SeasonChip(season: Int, selected: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(OndaRadius.sm)
+    val fill by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            selected -> OndaAccentSoft
+            else -> OndaGlass
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "seasonFill",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            focused -> OndaInk
+            selected -> OndaOnSurface
+            else -> OndaOnSurfaceMuted
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "seasonText",
+    )
     Box(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.18f) else OndaGlass)
-            .focusBorder(if (focused) Color.White else Color.Transparent, radius = 8)
+            .focusLift(focused, OndaFocus.buttonScale, OndaFocus.cardShadow, shape)
+            .clip(shape)
+            .background(fill)
+            .focusRing(
+                focused = focused,
+                shape = shape,
+                restingColor = if (selected) OndaAccentBorder else OndaHairline,
+            )
             .focusableCard(onFocusChanged = { focused = it }, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 9.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        Text("Season $season", style = MaterialTheme.typography.titleSmall)
+        Text(
+            text = "Season $season",
+            style = MaterialTheme.typography.titleSmall,
+            color = textColor,
+        )
     }
 }
 
 @Composable
-private fun EpisodeCard(episode: Episode, onClick: () -> Unit) {
+private fun EpisodeCard(
+    episode: Episode,
+    progress: Float?,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(OndaRadius.md)
+    val titleColor by animateColorAsState(
+        targetValue = if (focused) OndaOnSurface else OndaOnSurfaceSecondary,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "episodeTitle",
+    )
+
     Column(
         Modifier
-            .width(280.dp)
+            .width(236.dp)
+            .focusLiftScaleOnly(focused, OndaFocus.largeCardScale)
             .focusableCard(onFocusChanged = { focused = it }, onClick = onClick)
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(10.dp))
+                .artworkShadow(focused, OndaFocus.cardShadow, shape)
+                .clip(shape)
                 .background(OndaSurfaceVariant)
-                .focusBorder(if (focused) Color.White else Color.Transparent)
         ) {
             ArtworkImage(
                 url = episode.stillUrl,
                 contentDescription = episode.title,
                 modifier = Modifier.fillMaxSize(),
+            )
+            Box(Modifier.fillMaxSize().background(OndaScrims.cardSheen))
+            episode.durationSecs?.let { secs ->
+                val pillShape = RoundedCornerShape(OndaRadius.xs)
+                Text(
+                    text = formatDuration(secs * 1000L),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(pillShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .hairlineBorder(Color.White.copy(alpha = 0.14f), pillShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            if (progress != null && progress > 0f) {
+                ProgressStripe(
+                    progress = progress,
+                    color = OndaAccent,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRing(focused = focused, shape = shape, restingColor = OndaHairline)
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -518,25 +725,41 @@ private fun EpisodeCard(episode: Episode, onClick: () -> Unit) {
             style = MaterialTheme.typography.titleSmall,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = if (focused) MaterialTheme.colorScheme.onSurface else OndaOnSurfaceMuted,
+            color = titleColor,
         )
-        episode.durationSecs?.let {
-            Text(
-                text = formatDuration(it * 1000L),
-                style = MaterialTheme.typography.bodySmall,
-                color = OndaOnSurfaceMuted,
-            )
-        }
     }
 }
 
-/** Dot-separated metadata line, skipping anything absent. */
+/** Pill-style metadata tags, wrapping cleanly and skipping absent fields. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MetaLine(parts: List<String>) {
+private fun MetaPills(parts: List<String>) {
     if (parts.isEmpty()) return
-    Text(
-        text = parts.joinToString("  ·  "),
-        style = MaterialTheme.typography.titleSmall,
-        color = OndaOnSurfaceMuted,
-    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        parts.forEach { part ->
+            val isRating = part.startsWith("★")
+            val shape = RoundedCornerShape(OndaRadius.sm)
+            Box(
+                Modifier
+                    .clip(shape)
+                    .background(if (isRating) OndaAccentSoft else OndaSurfaceElevated.copy(alpha = 0.85f))
+                    .hairlineBorder(
+                        color = if (isRating) OndaAccentBorder else OndaHairlineStrong,
+                        shape = shape,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = part,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isRating) OndaAccent else OndaOnSurfaceSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }

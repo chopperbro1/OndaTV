@@ -1,11 +1,12 @@
 package com.ondatv.ui.home
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -13,43 +14,49 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.foundation.focusGroup
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.tv.material3.Button
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.ondatv.data.model.ContentKind
@@ -58,24 +65,39 @@ import com.ondatv.data.repo.CategoryClassifier
 import com.ondatv.data.repo.LiveBucket
 import com.ondatv.data.repo.SyncState
 import com.ondatv.data.settings.LiveViewMode
-import com.ondatv.ui.common.cardMeta
-import com.ondatv.ui.common.primaryGenre
+import com.ondatv.ui.common.AmbientBackground
 import com.ondatv.ui.common.ChannelCard
+import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.OndaButtonVariant
+import com.ondatv.ui.common.OndaMark
+import com.ondatv.ui.common.OndaSpinner
 import com.ondatv.ui.common.PosterCard
 import com.ondatv.ui.common.SectionHeader
 import com.ondatv.ui.common.StatusMessage
-import com.ondatv.ui.common.focusBorder
-import com.ondatv.ui.common.focusableCard
-import com.ondatv.ui.common.AmbientBackground
+import com.ondatv.ui.common.cardMeta
 import com.ondatv.ui.common.focusLift
+import com.ondatv.ui.common.focusRing
+import com.ondatv.ui.common.focusableCard
+import com.ondatv.ui.common.hairlineBorder
+import com.ondatv.ui.common.primaryGenre
+import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaAccentBorder
+import com.ondatv.ui.theme.OndaAccentSoft
 import com.ondatv.ui.theme.OndaFocus
 import com.ondatv.ui.theme.OndaGlass
+import com.ondatv.ui.theme.OndaHairline
 import com.ondatv.ui.theme.OndaInk
+import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaLiveSoft
 import com.ondatv.ui.theme.OndaMetrics
 import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
-import com.ondatv.ui.theme.OndaSurfaceVariant
+import com.ondatv.ui.theme.OndaRadius
+import com.ondatv.ui.theme.OndaScrims
+import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.Overscan
+import kotlinx.coroutines.launch
 
 /** Where a tile press should take the user. */
 sealed interface BrowseDestination {
@@ -136,30 +158,31 @@ fun HomeScreen(
     }
 
     AmbientBackground(Modifier.fillMaxSize()) {
-      Column(
-        Modifier
-            .fillMaxSize()
-            .padding(top = Overscan.vertical)
-    ) {
-        TopNav(
-            selected = state.kind,
-            onSelect = viewModel::selectKind,
-            onOpenSearch = onOpenSearch,
-            onOpenSettings = onOpenSettings,
-            requesters = navRequesters,
-            // Focus reports are ignored while a restore is pending: the
-            // fallback focus Compose hands out in the meantime (Live TV) must
-            // not overwrite the target being restored.
-            onFocused = { index -> if (!restorePending) lastFocus = FOCUS_NAV + index },
-            modifier = Modifier.padding(horizontal = Overscan.horizontal),
-        )
+      Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(OndaScrims.topBar)
+                .padding(top = Overscan.vertical, bottom = 14.dp)
+        ) {
+            TopNav(
+                selected = state.kind,
+                onSelect = viewModel::selectKind,
+                onOpenSearch = onOpenSearch,
+                onOpenSettings = onOpenSettings,
+                requesters = navRequesters,
+                // Focus reports are ignored while a restore is pending: the
+                // fallback focus Compose hands out in the meantime (Live TV) must
+                // not overwrite the target being restored.
+                onFocused = { index -> if (!restorePending) lastFocus = FOCUS_NAV + index },
+                modifier = Modifier.padding(horizontal = Overscan.horizontal),
+            )
 
-        SyncBanner(
-            syncState = state.syncState,
-            modifier = Modifier.padding(horizontal = Overscan.horizontal),
-        )
-
-        Spacer(Modifier.height(16.dp))
+            SyncBanner(
+                syncState = state.syncState,
+                modifier = Modifier.padding(horizontal = Overscan.horizontal),
+            )
+        }
 
         Row(Modifier.fillMaxSize()) {
             val railModifier = Modifier
@@ -195,18 +218,40 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(Modifier.width(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .padding(bottom = Overscan.vertical)
+                    .background(OndaHairline)
+            )
+            Spacer(Modifier.width(16.dp))
 
             Column(Modifier.fillMaxSize()) {
                 if (state.kind == ContentKind.LIVE) {
+                    val switcherShape = RoundedCornerShape(OndaRadius.md)
                     Row(
-                        Modifier.padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Modifier
+                            .padding(bottom = 10.dp)
+                            .clip(switcherShape)
+                            .background(OndaSurface.copy(alpha = 0.72f))
+                            .hairlineBorder(OndaHairline, switcherShape)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        NavChip("Guide", state.liveViewMode == LiveViewMode.GUIDE) {
+                        NavChip(
+                            label = "Guide",
+                            selected = state.liveViewMode == LiveViewMode.GUIDE,
+                            compact = true,
+                        ) {
                             viewModel.setLiveViewMode(LiveViewMode.GUIDE)
                         }
-                        NavChip("Cards", state.liveViewMode == LiveViewMode.CARDS) {
+                        NavChip(
+                            label = "Cards",
+                            selected = state.liveViewMode == LiveViewMode.CARDS,
+                            compact = true,
+                        ) {
                             viewModel.setLiveViewMode(LiveViewMode.CARDS)
                         }
                     }
@@ -233,8 +278,13 @@ fun HomeScreen(
                         StatusMessage(
                             text = "Could not load this section",
                             detail = state.error,
+                            icon = Icons.Rounded.ErrorOutline,
+                            iconTint = OndaLive,
                             action = {
-                                Button(onClick = viewModel::refresh) { Text("Refresh catalogue") }
+                                OndaButton(
+                                    onClick = viewModel::refresh,
+                                    variant = OndaButtonVariant.Primary,
+                                ) { Text("Refresh catalogue") }
                             },
                         )
 
@@ -252,8 +302,9 @@ fun HomeScreen(
                         StatusMessage(
                             text = message.title,
                             detail = message.detail,
+                            icon = Icons.Rounded.StarOutline,
                             action = {
-                                Button(
+                                OndaButton(
                                     onClick = {
                                         viewModel.showAll()
                                         // This button goes away with the empty
@@ -262,6 +313,7 @@ fun HomeScreen(
                                         lastFocus = null
                                         restorePending = true
                                     },
+                                    variant = OndaButtonVariant.Primary,
                                 ) { Text("Show all") }
                             },
                         )
@@ -271,8 +323,12 @@ fun HomeScreen(
                         StatusMessage(
                             text = "Nothing here in ${languageName(state.activeLanguage)}",
                             detail = "The language filter in Settings leaves nothing to show in this section.",
+                            icon = Icons.Rounded.Translate,
                             action = {
-                                Button(onClick = onOpenSettings) { Text("Open Settings") }
+                                OndaButton(
+                                    onClick = onOpenSettings,
+                                    variant = OndaButtonVariant.Primary,
+                                ) { Text("Open Settings") }
                             },
                         )
 
@@ -280,8 +336,12 @@ fun HomeScreen(
                         StatusMessage(
                             text = "Nothing here yet",
                             detail = "This section is empty. Refresh the catalogue to fetch it again.",
+                            icon = Icons.Rounded.Tv,
                             action = {
-                                Button(onClick = viewModel::refresh) { Text("Refresh catalogue") }
+                                OndaButton(
+                                    onClick = viewModel::refresh,
+                                    variant = OndaButtonVariant.Primary,
+                                ) { Text("Refresh catalogue") }
                             },
                         )
 
@@ -343,20 +403,22 @@ private fun TopNav(
         horizontalArrangement = Arrangement.spacedBy(NAV_GAP),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        OndaMark(size = 34.dp)
+        Spacer(Modifier.width(4.dp))
         val chip = { index: Int ->
             Modifier.weight(1f).focusRequester(requesters[index])
         }
-        NavChip("Live TV", selected == ContentKind.LIVE, chip(0), { onFocused(0) }) {
+        NavChip("Live TV", selected == ContentKind.LIVE, chip(0), onFocused = { onFocused(0) }) {
             onSelect(ContentKind.LIVE)
         }
-        NavChip("Movies", selected == ContentKind.MOVIE, chip(1), { onFocused(1) }) {
+        NavChip("Movies", selected == ContentKind.MOVIE, chip(1), onFocused = { onFocused(1) }) {
             onSelect(ContentKind.MOVIE)
         }
-        NavChip("Series", selected == ContentKind.SERIES, chip(2), { onFocused(2) }) {
+        NavChip("Series", selected == ContentKind.SERIES, chip(2), onFocused = { onFocused(2) }) {
             onSelect(ContentKind.SERIES)
         }
-        NavChip("Search", false, chip(3), { onFocused(3) }, onOpenSearch)
-        NavChip("Settings", false, chip(4), { onFocused(4) }, onOpenSettings)
+        NavChip("Search", false, chip(3), onFocused = { onFocused(3) }, onClick = onOpenSearch)
+        NavChip("Settings", false, chip(4), onFocused = { onFocused(4) }, onClick = onOpenSettings)
     }
 }
 
@@ -438,26 +500,48 @@ private fun NavChip(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(OndaMetrics.cornerRadius)
+    val shape = RoundedCornerShape(if (compact) OndaRadius.sm else OndaMetrics.cornerRadius)
     val fill by animateColorAsState(
         targetValue = when {
             focused -> Color.White
-            selected -> Color.White.copy(alpha = 0.22f)
-            else -> OndaGlass
+            selected -> OndaAccentSoft
+            else -> if (compact) Color.Transparent else OndaGlass
         },
         animationSpec = tween(OndaFocus.durationMillis),
         label = "navFill",
     )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            focused -> OndaInk
+            selected -> OndaOnSurface
+            else -> OndaOnSurfaceMuted
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "navText",
+    )
+    val restingBorder = when {
+        selected -> OndaAccentBorder
+        compact -> Color.Transparent
+        else -> OndaHairline
+    }
+
     Box(
         modifier
-            .focusLift(focused, OndaFocus.buttonScale, OndaFocus.buttonShadow, shape)
-            .height(OndaMetrics.buttonHeight)
+            .focusLift(
+                focused = focused,
+                scale = if (compact) 1.03f else OndaFocus.buttonScale,
+                elevation = OndaFocus.buttonShadow,
+                shape = shape,
+            )
+            .height(if (compact) 34.dp else OndaMetrics.buttonHeight)
             .clip(shape)
             .background(fill)
+            .focusRing(focused = focused, shape = shape, restingColor = restingBorder)
             .focusableCard(
                 onFocusChanged = {
                     focused = it
@@ -465,7 +549,7 @@ private fun NavChip(
                 },
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = if (compact) 16.dp else 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -473,12 +557,19 @@ private fun NavChip(
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = when {
-                focused -> OndaInk
-                selected -> OndaOnSurface
-                else -> OndaOnSurfaceMuted
-            },
+            color = textColor,
         )
+        if (selected && !focused && !compact) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+                    .width(22.dp)
+                    .height(2.5.dp)
+                    .clip(CircleShape)
+                    .background(OndaAccent)
+            )
+        }
     }
 }
 
@@ -495,18 +586,41 @@ private fun SyncBanner(syncState: SyncState, modifier: Modifier = Modifier) {
         else -> null
     } ?: return
 
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = if (syncState is SyncState.Failed) {
-            MaterialTheme.colorScheme.error
+    val failed = syncState is SyncState.Failed
+    val shape = RoundedCornerShape(OndaRadius.sm)
+    Row(
+        modifier = modifier
+            .padding(top = 10.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (failed) OndaLiveSoft else OndaSurfaceElevated.copy(alpha = 0.84f))
+            .hairlineBorder(
+                color = if (failed) OndaLive.copy(alpha = 0.35f) else OndaHairline,
+                shape = shape,
+            )
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (failed) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = OndaLive,
+                modifier = Modifier.size(14.dp),
+            )
         } else {
-            OndaOnSurfaceMuted
-        },
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(top = 8.dp),
-    )
+            OndaSpinner(size = 14.dp, strokeWidth = 1.8.dp)
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (failed) OndaOnSurface else OndaOnSurfaceMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 /**
@@ -616,6 +730,7 @@ private fun CategoryRail(
     LazyColumn(
         state = listState,
         modifier = modifier.enterAtSelected(listState, selectedIndex, selectedRequester, picked),
+        contentPadding = PaddingValues(bottom = Overscan.vertical),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item(key = "all") {
@@ -672,6 +787,7 @@ private fun BucketRail(
     LazyColumn(
         state = listState,
         modifier = modifier.enterAtSelected(listState, selectedIndex, selectedRequester, picked),
+        contentPadding = PaddingValues(bottom = Overscan.vertical),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item(key = "all") {
@@ -714,33 +830,56 @@ private fun CategoryRow(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    Box(
+    val shape = RoundedCornerShape(OndaMetrics.rowCornerRadius)
+    val background by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            selected -> OndaAccentSoft
+            else -> Color.Transparent
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "categoryFill",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            focused -> OndaInk
+            selected -> OndaOnSurface
+            else -> OndaOnSurfaceMuted
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "categoryText",
+    )
+    Row(
         modifier
             .fillMaxWidth()
             // Compact rows with a quiet light focus highlight and no scale or
             // shadow — the category rail is the one place the lift is
             // suppressed, so a long list scrolls without jostling.
-            .clip(RoundedCornerShape(OndaMetrics.rowCornerRadius))
-            .background(
-                when {
-                    focused -> Color.White
-                    selected -> Color.White.copy(alpha = 0.14f)
-                    else -> Color.Transparent
-                }
+            .clip(shape)
+            .background(background)
+            .then(
+                if (selected && !focused) Modifier.hairlineBorder(OndaAccentBorder, shape) else Modifier
             )
             .focusableCard(onFocusChanged = { focused = it }, onClick = onClick)
-            .padding(horizontal = OndaMetrics.rowHPadding, vertical = OndaMetrics.rowVPadding)
+            .padding(horizontal = OndaMetrics.rowHPadding, vertical = OndaMetrics.rowVPadding),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selected && !focused) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(CircleShape)
+                    .background(OndaAccent)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = when {
-                focused -> OndaInk
-                selected -> OndaOnSurface
-                else -> OndaOnSurfaceMuted
-            },
+            color = textColor,
         )
     }
 }
@@ -825,7 +964,8 @@ private fun BrowseGrid(
         state = gridState,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+        contentPadding = PaddingValues(
+            top = 6.dp,
             end = Overscan.horizontal,
             bottom = Overscan.vertical,
         ),
@@ -853,7 +993,9 @@ private fun BrowseGrid(
                         SectionHeader(row.title)
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            contentPadding = PaddingValues(
+                                top = 6.dp,
+                                bottom = 6.dp,
                                 end = Overscan.horizontal,
                             ),
                         ) {

@@ -2,27 +2,35 @@ package com.ondatv.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -30,37 +38,47 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
 import com.ondatv.data.local.LanguageCountRow
+import com.ondatv.data.model.Playlist
 import com.ondatv.data.remote.CatalogException
-import com.ondatv.data.remote.redactUrlCredentials
 import com.ondatv.data.remote.pairing.CatalogueLoad
 import com.ondatv.data.remote.pairing.ConfigHandler
 import com.ondatv.data.remote.pairing.ConfigServer
 import com.ondatv.data.remote.pairing.PairingInfo
 import com.ondatv.data.remote.pairing.SavedKeys
-import com.ondatv.data.repo.MetadataRepository
-import com.ondatv.data.settings.LanguageFilter
-import com.ondatv.data.settings.SettingsStore
-import com.ondatv.data.settings.activeIdAfterDelete
-import com.ondatv.ui.common.SectionHeader
-import com.ondatv.ui.common.TvTextField
-import androidx.tv.material3.Button
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import com.ondatv.data.model.Playlist
+import com.ondatv.data.remote.redactUrlCredentials
 import com.ondatv.data.repo.CatalogCounts
 import com.ondatv.data.repo.CatalogRepository
+import com.ondatv.data.repo.MetadataRepository
 import com.ondatv.data.repo.PlaylistRepository
 import com.ondatv.data.repo.SyncManager
 import com.ondatv.data.repo.SyncState
+import com.ondatv.data.settings.LanguageFilter
+import com.ondatv.data.settings.SettingsStore
+import com.ondatv.data.settings.activeIdAfterDelete
+import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.OndaButtonVariant
+import com.ondatv.ui.common.OndaDivider
+import com.ondatv.ui.common.OndaSpinner
+import com.ondatv.ui.common.OndaSurfaceCard
+import com.ondatv.ui.common.SectionHeader
+import com.ondatv.ui.common.TvTextField
 import com.ondatv.ui.common.ambientBackground
+import com.ondatv.ui.common.hairlineBorder
 import com.ondatv.ui.onboarding.PhoneEntrySection
+import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaAccentBorder
+import com.ondatv.ui.theme.OndaAccentSoft
+import com.ondatv.ui.theme.OndaHairline
+import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaLiveSoft
+import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaOnSurfaceSecondary
+import com.ondatv.ui.theme.OndaRadius
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.Overscan
 import java.text.DateFormat
 import java.util.Date
@@ -416,145 +434,171 @@ fun SettingsScreen(
             .fillMaxSize()
             .ambientBackground()
             .verticalScroll(scrollState)
-            .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical)
+            .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineLarge)
-        Spacer(Modifier.height(24.dp))
+        Text("Settings", style = MaterialTheme.typography.headlineLarge, color = OndaOnSurface)
 
         val playlist = state.playlist
         if (playlist == null) {
-            Text(
-                "No playlist configured.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = OndaOnSurfaceMuted,
-            )
+            OndaSurfaceCard(Modifier.fillMaxWidth()) {
+                Text(
+                    "No playlist configured.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = OndaOnSurfaceMuted,
+                )
+            }
             // The keys are not playlist-scoped, so they stay reachable even
             // with nothing configured.
-            Spacer(Modifier.height(36.dp))
             VideoSection(state = state, viewModel = viewModel)
-            Spacer(Modifier.height(36.dp))
             AudioSection(state = state, viewModel = viewModel)
-            Spacer(Modifier.height(36.dp))
             GuideClockSection(state = state, viewModel = viewModel)
-            Spacer(Modifier.height(36.dp))
             LanguageSection(state = state, viewModel = viewModel)
             PhoneConfigSection(phoneConfigInfo)
-            Spacer(Modifier.height(36.dp))
             MetadataKeysSection(state = state, viewModel = viewModel)
             return@Column
         }
 
-        InfoRow("Playlist", playlist.name)
-        InfoRow("Type", kindLabel(playlist))
-        InfoRow("Source", redactedSource(playlist))
-        InfoRow(
-            "Guide",
-            // The guide URL carries the account password as a query
-            // parameter; a settings screen on a shared TV should not.
-            playlist.epgUrl.ifBlank { "None" }.let(::redactCredentials),
-        )
-        InfoRow(
-            "Last synced",
-            playlist.lastSyncedAt
-                ?.let { DateFormat.getDateTimeInstance().format(Date(it)) }
-                ?: "Never",
-        )
-
-        state.counts?.let { counts ->
+        OndaSurfaceCard(Modifier.fillMaxWidth()) {
+            InfoRow("Playlist", playlist.name)
+            OndaDivider()
+            InfoRow("Type", kindLabel(playlist))
+            OndaDivider()
+            InfoRow("Source", redactedSource(playlist))
+            OndaDivider()
             InfoRow(
-                "Catalogue",
-                "${counts.live} channels  ·  ${counts.movies} movies  ·  " +
-                    "${counts.series} series  ·  ${counts.epg} guide entries",
+                "Guide",
+                // The guide URL carries the account password as a query
+                // parameter; a settings screen on a shared TV should not.
+                playlist.epgUrl.ifBlank { "None" }.let(::redactCredentials),
             )
-        }
+            OndaDivider()
+            InfoRow(
+                "Last synced",
+                playlist.lastSyncedAt
+                    ?.let { DateFormat.getDateTimeInstance().format(Date(it)) }
+                    ?: "Never",
+            )
 
-        Spacer(Modifier.height(28.dp))
+            state.counts?.let { counts ->
+                OndaDivider()
+                InfoRow(
+                    "Catalogue",
+                    "${counts.live} channels  ·  ${counts.movies} movies  ·  " +
+                        "${counts.series} series  ·  ${counts.epg} guide entries",
+                )
+            }
 
-        val syncing = state.syncState is SyncState.Running
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            // These are the first focusable elements on the screen, so Up from
-            // them found nothing: focus was dropped and the screen was left
-            // scrolled away from the playlist details. Up here keeps focus and
-            // brings the top of the screen back into view instead.
-            modifier = Modifier.onPreviewKeyEvent { event ->
-                if (event.key != Key.DirectionUp) return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) {
-                    scope.launch { scrollState.animateScrollTo(0) }
+            Spacer(Modifier.height(18.dp))
+
+            val syncing = state.syncState is SyncState.Running
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                // These are the first focusable elements on the screen, so Up from
+                // them found nothing: focus was dropped and the screen was left
+                // scrolled away from the playlist details. Up here keeps focus and
+                // brings the top of the screen back into view instead.
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    if (event.key != Key.DirectionUp) return@onPreviewKeyEvent false
+                    if (event.type == KeyEventType.KeyDown) {
+                        scope.launch { scrollState.animateScrollTo(0) }
+                    }
+                    true
+                },
+            ) {
+                // Stays enabled while syncing. Disabling the button that holds
+                // focus takes the focus away, and a TV with nothing focused does
+                // not answer the remote; a second press is simply ignored by
+                // SyncManager.requestSync.
+                OndaButton(
+                    onClick = viewModel::resync,
+                    variant = OndaButtonVariant.Primary,
+                ) {
+                    Text(if (syncing) "Refreshing…" else "Refresh catalogue")
                 }
-                true
-            },
-        ) {
-            // Stays enabled while syncing. Disabling the button that holds
-            // focus takes the focus away, and a TV with nothing focused does
-            // not answer the remote; a second press is simply ignored by
-            // SyncManager.requestSync.
-            Button(onClick = viewModel::resync) {
-                Text(if (syncing) "Refreshing…" else "Refresh catalogue")
+                OndaButton(
+                    onClick = { viewModel.removePlaylist(onPlaylistRemoved) },
+                    enabled = !syncing,
+                    variant = OndaButtonVariant.Destructive,
+                ) {
+                    Text("Remove playlist")
+                }
             }
-            Button(onClick = { viewModel.removePlaylist(onPlaylistRemoved) }, enabled = !syncing) {
-                Text("Remove playlist")
-            }
-        }
 
-        (state.syncState as? SyncState.Running)?.let {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = it.fraction
-                    ?.let { f -> "${it.step}… ${(f * 100).toInt()}%" }
-                    ?: "${it.step}…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = OndaOnSurfaceMuted,
-            )
-            Text(
-                text = "You can leave this screen; the refresh carries on.",
-                style = MaterialTheme.typography.bodySmall,
-                color = OndaOnSurfaceMuted,
-            )
-        }
-        (state.syncState as? SyncState.Done)?.let {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Catalogue refreshed at " +
-                    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it.finishedAt)) +
-                    ": ${it.counts.live} channels, ${it.counts.movies} movies, " +
-                    "${it.counts.series} series.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = OndaOnSurfaceMuted,
-            )
-        }
-        (state.syncState as? SyncState.Failed)?.let {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = it.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
+            (state.syncState as? SyncState.Running)?.let {
+                Spacer(Modifier.height(14.dp))
+                val statusShape = RoundedCornerShape(OndaRadius.sm)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(statusShape)
+                        .background(OndaSurfaceElevated)
+                        .hairlineBorder(OndaHairline, statusShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OndaSpinner(size = 18.dp, strokeWidth = 2.dp)
+                    Column {
+                        Text(
+                            text = it.fraction
+                                ?.let { f -> "${it.step}… ${(f * 100).toInt()}%" }
+                                ?: "${it.step}…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = OndaOnSurface,
+                        )
+                        Text(
+                            text = "You can leave this screen; the refresh carries on.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OndaOnSurfaceMuted,
+                        )
+                    }
+                }
+            }
+            (state.syncState as? SyncState.Done)?.let {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Catalogue refreshed at " +
+                        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it.finishedAt)) +
+                        ": ${it.counts.live} channels, ${it.counts.movies} movies, " +
+                        "${it.counts.series} series.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OndaAccent,
+                )
+            }
+            (state.syncState as? SyncState.Failed)?.let {
+                Spacer(Modifier.height(14.dp))
+                val errorShape = RoundedCornerShape(OndaRadius.sm)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(errorShape)
+                        .background(OndaLiveSoft)
+                        .hairlineBorder(OndaLive.copy(alpha = 0.36f), errorShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = it.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OndaOnSurface,
+                    )
+                }
+            }
         }
 
         // Below the buttons rather than with the details above them: those
         // must stay the first focusable elements, for the Up handling there.
-        Spacer(Modifier.height(36.dp))
         PlaylistsSection(
             playlists = state.playlists,
             openId = playlist.id,
             onOpen = { viewModel.switchPlaylist(it, onSwitchPlaylist) },
         )
 
-        Spacer(Modifier.height(36.dp))
         VideoSection(state = state, viewModel = viewModel)
-
-        Spacer(Modifier.height(36.dp))
         AudioSection(state = state, viewModel = viewModel)
-
-        Spacer(Modifier.height(36.dp))
         GuideClockSection(state = state, viewModel = viewModel)
-
-        Spacer(Modifier.height(36.dp))
         LanguageSection(state = state, viewModel = viewModel)
-
         PhoneConfigSection(phoneConfigInfo)
-        Spacer(Modifier.height(36.dp))
         MetadataKeysSection(state = state, viewModel = viewModel)
     }
 }
@@ -571,33 +615,55 @@ private fun PlaylistsSection(
     openId: Long,
     onOpen: (Long) -> Unit,
 ) {
-    SectionHeader("Playlists")
-    Spacer(Modifier.height(8.dp))
-    playlists.forEach { playlist ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(vertical = 7.dp),
-        ) {
-            Column(Modifier.width(620.dp)) {
-                Text(
-                    text = playlist.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = kindLabel(playlist) + "  ·  " + redactedSource(playlist),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OndaOnSurfaceMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(20.dp))
-            if (playlist.id == openId) {
-                Text("✓ Open", style = MaterialTheme.typography.titleSmall)
-            } else {
-                Button(onClick = { onOpen(playlist.id) }) { Text("Open") }
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Playlists")
+        playlists.forEachIndexed { index, playlist ->
+            if (index > 0) OndaDivider()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OndaOnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = kindLabel(playlist) + "  ·  " + redactedSource(playlist),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OndaOnSurfaceMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(16.dp))
+                if (playlist.id == openId) {
+                    val badgeShape = RoundedCornerShape(OndaRadius.sm)
+                    Box(
+                        Modifier
+                            .clip(badgeShape)
+                            .background(OndaAccentSoft)
+                            .hairlineBorder(OndaAccentBorder, badgeShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "✓ Open",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OndaAccent,
+                        )
+                    }
+                } else {
+                    OndaButton(
+                        onClick = { onOpen(playlist.id) },
+                        variant = OndaButtonVariant.Secondary,
+                    ) { Text("Open") }
+                }
             }
         }
     }
@@ -627,64 +693,74 @@ private fun LanguageSection(
     val filter = state.languageFilter
     val untagged = state.languageCounts.firstOrNull { it.language == null }?.n ?: 0
 
-    SectionHeader("Language")
-    Spacer(Modifier.height(8.dp))
-    Text(
-        text = "Show only content in one language, read from the tags your " +
-            "provider puts on channels and titles. Untagged titles follow " +
-            "the toggle below.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = OndaOnSurfaceMuted,
-        modifier = Modifier.width(760.dp),
-    )
-    Spacer(Modifier.height(18.dp))
-
-    // Wraps rather than scrolls, so every choice is on screen at once. A plain
-    // Row clipped at the screen edge: a provider tagging nine languages lost
-    // the ninth, and the clipped chip stayed focusable at zero width, so a
-    // stray Down press could select a language the viewer could not see,
-    // and the whole catalogue then looked empty with no checkmark anywhere.
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        LanguageOption(
-            label = "All languages",
-            selected = filter.preferredLanguage == null,
-            onClick = { viewModel.setPreferredLanguage(null) },
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Language")
+        Text(
+            text = "Show only content in one language, read from the tags your " +
+                "provider puts on channels and titles. Untagged titles follow " +
+                "the toggle below.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = OndaOnSurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
         )
-        state.languageCounts
-            .filter { it.language != null }
-            .forEach { row ->
-                val code = row.language!!
-                val name = java.util.Locale.forLanguageTag(code).displayLanguage
-                LanguageOption(
-                    label = "$name (${row.n})",
-                    selected = filter.preferredLanguage == code,
-                    onClick = { viewModel.setPreferredLanguage(code) },
-                )
-            }
-    }
+        Spacer(Modifier.height(16.dp))
 
-    if (filter.preferredLanguage != null && untagged > 0) {
-        Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { viewModel.setIncludeUntagged(!filter.includeUntagged) }) {
-                Text(
-                    if (filter.includeUntagged) {
-                        "✓ Include untagged ($untagged)"
+        // Wraps rather than scrolls, so every choice is on screen at once. A plain
+        // Row clipped at the screen edge: a provider tagging nine languages lost
+        // the ninth, and the clipped chip stayed focusable at zero width, so a
+        // stray Down press could select a language the viewer could not see,
+        // and the whole catalogue then looked empty with no checkmark anywhere.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            LanguageOption(
+                label = "All languages",
+                selected = filter.preferredLanguage == null,
+                onClick = { viewModel.setPreferredLanguage(null) },
+            )
+            state.languageCounts
+                .filter { it.language != null }
+                .forEach { row ->
+                    val code = row.language!!
+                    val name = java.util.Locale.forLanguageTag(code).displayLanguage
+                    LanguageOption(
+                        label = "$name (${row.n})",
+                        selected = filter.preferredLanguage == code,
+                        onClick = { viewModel.setPreferredLanguage(code) },
+                    )
+                }
+        }
+
+        if (filter.preferredLanguage != null && untagged > 0) {
+            Spacer(Modifier.height(14.dp))
+            OndaDivider()
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OndaButton(
+                    onClick = { viewModel.setIncludeUntagged(!filter.includeUntagged) },
+                    variant = if (filter.includeUntagged) {
+                        OndaButtonVariant.Selected
                     } else {
-                        "Include untagged ($untagged)"
-                    }
+                        OndaButtonVariant.Secondary
+                    },
+                ) {
+                    Text(
+                        if (filter.includeUntagged) {
+                            "✓ Include untagged ($untagged)"
+                        } else {
+                            "Include untagged ($untagged)"
+                        }
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = "Titles your provider gave no language for.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OndaOnSurfaceMuted,
                 )
             }
-            Spacer(Modifier.width(14.dp))
-            Text(
-                text = "Titles your provider gave no language for.",
-                style = MaterialTheme.typography.bodySmall,
-                color = OndaOnSurfaceMuted,
-            )
         }
     }
 }
@@ -695,7 +771,10 @@ private fun LanguageOption(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Button(onClick = onClick) {
+    OndaButton(
+        onClick = onClick,
+        variant = if (selected) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+    ) {
         Text(if (selected) "✓ $label" else label)
     }
 }
@@ -715,29 +794,30 @@ private fun VideoSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    SectionHeader("Video")
-    Spacer(Modifier.height(8.dp))
-    Text(
-        text = "How playback fits a stream to the screen. Most streams look " +
-            "identical under every option; 4K content that a provider " +
-            "squashed into a 16:9 frame shows its black bars only under " +
-            "Square pixels.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = OndaOnSurfaceMuted,
-        modifier = Modifier.width(760.dp),
-    )
-    Spacer(Modifier.height(18.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        FitOption("Square pixels", "square", state.videoFit, viewModel)
-        FitOption("Stream as declared", "stream", state.videoFit, viewModel)
-        FitOption("Fill screen", "fill", state.videoFit, viewModel)
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Video")
+        Text(
+            text = "How playback fits a stream to the screen. Most streams look " +
+                "identical under every option; 4K content that a provider " +
+                "squashed into a 16:9 frame shows its black bars only under " +
+                "Square pixels.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = OndaOnSurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FitOption("Square pixels", "square", state.videoFit, viewModel)
+            FitOption("Stream as declared", "stream", state.videoFit, viewModel)
+            FitOption("Fill screen", "fill", state.videoFit, viewModel)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Applies from the next playback.",
+            style = MaterialTheme.typography.bodySmall,
+            color = OndaOnSurfaceMuted,
+        )
     }
-    Spacer(Modifier.height(10.dp))
-    Text(
-        text = "Applies from the next playback.",
-        style = MaterialTheme.typography.bodySmall,
-        color = OndaOnSurfaceMuted,
-    )
 }
 
 @Composable
@@ -747,8 +827,12 @@ private fun FitOption(
     selected: String,
     viewModel: SettingsViewModel,
 ) {
-    Button(onClick = { viewModel.setVideoFit(value) }) {
-        Text(if (selected == value) "✓ $label" else label)
+    val isSelected = selected == value
+    OndaButton(
+        onClick = { viewModel.setVideoFit(value) },
+        variant = if (isSelected) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+    ) {
+        Text(if (isSelected) "✓ $label" else label)
     }
 }
 
@@ -764,21 +848,22 @@ private fun AudioSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    SectionHeader("Audio")
-    Spacer(Modifier.height(8.dp))
-    Text(
-        text = "Dialogue boost makes voices easier to follow against music and " +
-            "effects. While it is on, the TV decodes the sound itself instead of " +
-            "passing surround audio through to a soundbar or receiver; " +
-            "passthrough works again when it is off.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = OndaOnSurfaceMuted,
-        modifier = Modifier.width(760.dp),
-    )
-    Spacer(Modifier.height(18.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        DialogueBoostOption("Off", false, state.dialogueBoost, viewModel)
-        DialogueBoostOption("On", true, state.dialogueBoost, viewModel)
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Audio")
+        Text(
+            text = "Dialogue boost makes voices easier to follow against music and " +
+                "effects. While it is on, the TV decodes the sound itself instead of " +
+                "passing surround audio through to a soundbar or receiver; " +
+                "passthrough works again when it is off.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = OndaOnSurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DialogueBoostOption("Off", false, state.dialogueBoost, viewModel)
+            DialogueBoostOption("On", true, state.dialogueBoost, viewModel)
+        }
     }
 }
 
@@ -789,8 +874,12 @@ private fun DialogueBoostOption(
     selected: Boolean,
     viewModel: SettingsViewModel,
 ) {
-    Button(onClick = { viewModel.setDialogueBoost(value) }) {
-        Text(if (selected == value) "✓ $label" else label)
+    val isSelected = selected == value
+    OndaButton(
+        onClick = { viewModel.setDialogueBoost(value) },
+        variant = if (isSelected) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+    ) {
+        Text(if (isSelected) "✓ $label" else label)
     }
 }
 
@@ -800,18 +889,19 @@ private fun GuideClockSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    SectionHeader("Guide clock")
-    Spacer(Modifier.height(8.dp))
-    Text(
-        text = "How programme times are shown in the guide. 12-hour adds AM/PM.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = OndaOnSurfaceMuted,
-        modifier = Modifier.width(760.dp),
-    )
-    Spacer(Modifier.height(18.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        ClockOption("24-hour", true, state.guideClock24Hour, viewModel)
-        ClockOption("12-hour", false, state.guideClock24Hour, viewModel)
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Guide clock")
+        Text(
+            text = "How programme times are shown in the guide. 12-hour adds AM/PM.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = OndaOnSurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ClockOption("24-hour", true, state.guideClock24Hour, viewModel)
+            ClockOption("12-hour", false, state.guideClock24Hour, viewModel)
+        }
     }
 }
 
@@ -822,8 +912,12 @@ private fun ClockOption(
     selected: Boolean,
     viewModel: SettingsViewModel,
 ) {
-    Button(onClick = { viewModel.setGuideClock24Hour(value) }) {
-        Text(if (selected == value) "✓ $label" else label)
+    val isSelected = selected == value
+    OndaButton(
+        onClick = { viewModel.setGuideClock24Hour(value) },
+        variant = if (isSelected) OndaButtonVariant.Selected else OndaButtonVariant.Secondary,
+    ) {
+        Text(if (isSelected) "✓ $label" else label)
     }
 }
 
@@ -835,8 +929,11 @@ private fun ClockOption(
 @Composable
 private fun PhoneConfigSection(info: PairingInfo?) {
     if (info == null) return
-    Spacer(Modifier.height(36.dp))
-    PhoneEntrySection(info, title = "Configure with your phone") {
+    PhoneEntrySection(
+        info = info,
+        title = "Configure with your phone",
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Text(
             "The same page holds the TMDB and TheTVDB keys and the playlist editor. " +
                 "Changes save immediately, and the page stops when you leave Settings.",
@@ -858,66 +955,81 @@ private fun MetadataKeysSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
 ) {
-    SectionHeader("Descriptions and artwork")
-    Spacer(Modifier.height(8.dp))
-    Text(
-        text = "Most IPTV providers send little more than a title. With an API " +
-            "key, films are described by The Movie Database and series by " +
-            "TheTVDB. Both are free for personal use, and the app works " +
-            "without them.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = OndaOnSurfaceMuted,
-        modifier = Modifier.width(760.dp),
-    )
-    Spacer(Modifier.height(18.dp))
-
-    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        TvTextField(
-            label = "TMDB API key (films)",
-            value = state.tmdbKey,
-            onValueChange = viewModel::setTmdbKey,
-            placeholder = "themoviedb.org · Settings · API · API Key (v3 auth)",
-            isPassword = true,
-            modifier = Modifier.width(420.dp),
+    OndaSurfaceCard(Modifier.fillMaxWidth()) {
+        SectionHeader("Descriptions and artwork")
+        Text(
+            text = "Most IPTV providers send little more than a title. With an API " +
+                "key, films are described by The Movie Database and series by " +
+                "TheTVDB. Both are free for personal use, and the app works " +
+                "without them.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = OndaOnSurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
         )
-        TvTextField(
-            label = "TheTVDB API key (series)",
-            value = state.tvdbKey,
-            onValueChange = viewModel::setTvdbKey,
-            placeholder = "thetvdb.com · Dashboard · API Keys",
-            isPassword = true,
-            imeAction = ImeAction.Done,
-            modifier = Modifier.width(420.dp),
-        )
-    }
+        Spacer(Modifier.height(16.dp))
 
-    Spacer(Modifier.height(18.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Button(onClick = viewModel::saveKeys) { Text("Save keys") }
-        if (state.keysSaved) {
-            Spacer(Modifier.width(14.dp))
-            Text(
-                text = "Saved. Descriptions are fetched as titles are opened.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = OndaOnSurfaceMuted,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            TvTextField(
+                label = "TMDB API key (films)",
+                value = state.tmdbKey,
+                onValueChange = viewModel::setTmdbKey,
+                placeholder = "themoviedb.org · Settings · API · API Key (v3 auth)",
+                isPassword = true,
+                modifier = Modifier.weight(1f),
             )
+            TvTextField(
+                label = "TheTVDB API key (series)",
+                value = state.tvdbKey,
+                onValueChange = viewModel::setTvdbKey,
+                placeholder = "thetvdb.com · Dashboard · API Keys",
+                isPassword = true,
+                imeAction = ImeAction.Done,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OndaButton(
+                onClick = viewModel::saveKeys,
+                variant = OndaButtonVariant.Primary,
+            ) { Text("Save keys") }
+            if (state.keysSaved) {
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = "Saved. Descriptions are fetched as titles are opened.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OndaAccent,
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun InfoRow(label: String, value: String) {
-    Row(Modifier.padding(vertical = 7.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.titleSmall,
             color = OndaOnSurfaceMuted,
-            modifier = Modifier.width(220.dp),
+            modifier = Modifier.width(176.dp),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleSmall,
+            color = OndaOnSurfaceSecondary,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }

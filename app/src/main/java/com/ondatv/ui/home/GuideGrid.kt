@@ -1,5 +1,7 @@
 package com.ondatv.ui.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,11 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -38,6 +44,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -46,18 +53,30 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.ondatv.data.model.EpgListing
 import com.ondatv.data.model.LiveStream
 import com.ondatv.ui.common.ArtworkImage
+import com.ondatv.ui.common.OndaButton
+import com.ondatv.ui.common.OndaButtonVariant
 import com.ondatv.ui.common.StatusMessage
-import com.ondatv.ui.common.focusBorder
+import com.ondatv.ui.common.focusRing
 import com.ondatv.ui.common.focusableCard
+import com.ondatv.ui.common.hairlineBorder
+import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaFocus
+import com.ondatv.ui.theme.OndaHairline
+import com.ondatv.ui.theme.OndaHairlineStrong
+import com.ondatv.ui.theme.OndaInk
+import com.ondatv.ui.theme.OndaInkSecondary
 import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaOnSurfaceSecondary
+import com.ondatv.ui.theme.OndaRadius
 import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.OndaSurfaceVariant
 import com.ondatv.ui.theme.Overscan
 import java.text.SimpleDateFormat
@@ -201,22 +220,32 @@ fun GuideGrid(
         StatusMessage(
             text = "No guide information",
             detail = "This provider does not publish a usable guide (EPG), so there is nothing to put in the guide grid.",
+            icon = Icons.Rounded.CalendarToday,
             action = {
-                Button(onClick = onShowCards) { Text("Show channel cards") }
+                OndaButton(
+                    onClick = onShowCards,
+                    variant = OndaButtonVariant.Primary,
+                ) { Text("Show channel cards") }
             },
         )
         return
     }
 
     Column(Modifier.fillMaxSize().padding(end = Overscan.horizontal)) {
-        GuideDetailsStrip(focusedProgramme = focusedProgramme, clockFormat = clockFormat)
+        GuideDetailsStrip(
+            focusedProgramme = focusedProgramme,
+            now = now,
+            clockFormat = clockFormat,
+        )
 
-        GuideRuler(windowStart = windowStart, clockFormat = clockFormat)
+        Spacer(Modifier.height(8.dp))
+
+        GuideRuler(windowStart = windowStart, now = now, clockFormat = clockFormat)
 
         LazyColumn(
             state = listState,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(bottom = Overscan.vertical),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = Overscan.vertical),
             modifier = Modifier
                 .fillMaxSize()
                 .focusProperties {
@@ -288,10 +317,35 @@ fun GuideGrid(
 @Composable
 private fun GuideDetailsStrip(
     focusedProgramme: State<Pair<LiveStream, EpgListing?>?>,
+    now: Long,
     clockFormat: SimpleDateFormat,
 ) {
     val focused by focusedProgramme
-    Box(Modifier.fillMaxWidth().height(46.dp), contentAlignment = Alignment.CenterStart) {
+    val shape = RoundedCornerShape(OndaRadius.md)
+    val isLive = focused?.second?.isLiveAt(now) == true
+    val accentBarColor = when {
+        focused == null -> OndaHairlineStrong
+        isLive -> OndaLive
+        else -> OndaAccent
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .clip(shape)
+            .background(OndaSurface.copy(alpha = 0.86f))
+            .hairlineBorder(OndaHairline, shape)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(accentBarColor)
+        )
+        Spacer(Modifier.width(12.dp))
         if (focused == null) {
             Text(
                 text = "OK watches the channel live · Left and right page through time",
@@ -302,13 +356,14 @@ private fun GuideDetailsStrip(
             )
         } else {
             val (stream, listing) = focused!!
-            Column {
+            Column(verticalArrangement = Arrangement.Center) {
                 Text(
                     text = listing?.let {
                         "${stream.name} · ${it.title} · " +
                             "${clockFormat.format(it.startMillis)}–${clockFormat.format(it.endMillis)}"
                     } ?: "${stream.name} · No guide information",
                     style = MaterialTheme.typography.titleSmall,
+                    color = OndaOnSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -326,27 +381,47 @@ private fun GuideDetailsStrip(
 }
 
 @Composable
-private fun GuideRuler(windowStart: Long, clockFormat: SimpleDateFormat) {
-    Row(Modifier.fillMaxWidth().height(22.dp)) {
+private fun GuideRuler(windowStart: Long, now: Long, clockFormat: SimpleDateFormat) {
+    Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.width(GuideChannelColumn))
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
             val marks = GuideMath.hourMarks(windowStart)
             marks.forEachIndexed { index, mark ->
                 val fraction = (mark - windowStart).toFloat() / GuideMath.WINDOW_MILLIS.toFloat()
                 // The last label hugs the right edge instead of overflowing it.
-                val alignment = if (index == marks.lastIndex) Alignment.TopEnd else Alignment.TopStart
-                Box(
+                val alignment = if (index == marks.lastIndex) Alignment.CenterEnd else Alignment.CenterStart
+                Row(
                     Modifier
                         .align(alignment)
                         .offset(x = if (index == marks.lastIndex) 0.dp else maxWidth * fraction),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (index != marks.lastIndex) {
+                        Box(
+                            Modifier
+                                .width(1.dp)
+                                .height(10.dp)
+                                .background(OndaHairlineStrong)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
                     Text(
                         text = clockFormat.format(mark),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = OndaOnSurfaceMuted,
                         maxLines = 1,
                     )
                 }
+            }
+            GuideMath.nowFraction(now, windowStart)?.let { fraction ->
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .offset(x = maxWidth * fraction - 3.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(OndaLive),
+                )
             }
         }
     }
@@ -367,16 +442,30 @@ private fun GuideRow(
     onPlay: () -> Unit,
     onShift: (Long, Long) -> Unit,
 ) {
+    val channelTileShape = RoundedCornerShape(OndaRadius.sm)
     Row(Modifier.fillMaxWidth().height(GuideRowHeight)) {
         // Channel label: visual only. Focus lives on the programmes, so a
         // Down press changes channel and Left/Right change time — the two
         // axes a guide is actually navigated on.
         Row(
-            Modifier.width(GuideChannelColumn).fillMaxHeight().padding(end = 12.dp),
+            Modifier
+                .width(GuideChannelColumn)
+                .fillMaxHeight()
+                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                .clip(channelTileShape)
+                .background(OndaSurface.copy(alpha = 0.72f))
+                .hairlineBorder(OndaHairline, channelTileShape)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val logoShape = RoundedCornerShape(OndaRadius.xs)
             Box(
-                Modifier.width(56.dp).height(32.dp).clip(RoundedCornerShape(4.dp)),
+                Modifier
+                    .width(50.dp)
+                    .height(30.dp)
+                    .clip(logoShape)
+                    .background(OndaSurfaceElevated)
+                    .padding(3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 ArtworkImage(
@@ -390,6 +479,7 @@ private fun GuideRow(
                 Text(
                     text = stream.name,
                     style = MaterialTheme.typography.titleSmall,
+                    color = OndaOnSurfaceSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -486,13 +576,42 @@ private fun GuideProgrammeCell(
     // another programme could not carry the old one's border over to it.
     var focused by remember(cell.listing.startMillis) { mutableStateOf(false) }
     val isLive = listing.isLiveAt(now)
+    val shape = RoundedCornerShape(OndaRadius.sm)
+    val cellBg by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            isLive -> OndaSurfaceVariant
+            else -> OndaSurface
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "guideCellBg",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = when {
+            focused -> OndaInk
+            isLive -> OndaOnSurface
+            else -> OndaOnSurfaceSecondary
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "guideCellTitle",
+    )
+    val timeColor by animateColorAsState(
+        targetValue = if (focused) OndaInkSecondary else OndaOnSurfaceMuted,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "guideCellTime",
+    )
+    val restingBorder = if (isLive) OndaLive.copy(alpha = 0.36f) else OndaHairline
+
     Box(
         modifier
             .fillMaxHeight()
-            .padding(horizontal = 1.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (isLive) OndaSurfaceVariant else OndaSurface)
-            .focusBorder(if (focused) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Transparent, radius = 6)
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .clip(shape)
+            .background(cellBg)
+            .then(
+                if (isLive && !focused) Modifier.background(OndaLive.copy(alpha = 0.08f)) else Modifier
+            )
+            .focusRing(focused = focused, shape = shape, restingColor = restingBorder)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -513,17 +632,23 @@ private fun GuideProgrammeCell(
             }
             .focusableCard(onFocusChanged = { focused = it; if (it) onFocused() }, onClick = onClick),
     ) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
             Text(
                 text = listing.title,
                 style = MaterialTheme.typography.bodyMedium,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${clockFormat.format(listing.startMillis)}–${clockFormat.format(listing.endMillis)}",
                 style = MaterialTheme.typography.bodySmall,
-                color = OndaOnSurfaceMuted,
+                color = timeColor,
                 maxLines = 1,
             )
         }
@@ -531,10 +656,17 @@ private fun GuideProgrammeCell(
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(listing.progressAt(now).coerceIn(0f, 1f))
+                    .fillMaxWidth()
                     .height(3.dp)
-                    .background(OndaLive),
-            )
+                    .background(if (focused) OndaInk.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.35f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(listing.progressAt(now).coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(OndaLive),
+                )
+            }
         }
     }
 }
@@ -548,12 +680,23 @@ private fun GuideEmptyCell(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(OndaRadius.sm)
+    val cellBg by animateColorAsState(
+        targetValue = if (focused) Color.White else OndaSurface.copy(alpha = 0.65f),
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "guideEmptyBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (focused) OndaInkSecondary else OndaOnSurfaceMuted,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "guideEmptyText",
+    )
     Box(
         modifier
-            .padding(horizontal = 1.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(OndaSurface)
-            .focusBorder(if (focused) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Transparent, radius = 6)
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .clip(shape)
+            .background(cellBg)
+            .focusRing(focused = focused, shape = shape, restingColor = OndaHairline)
             .then(if (isTarget) Modifier.focusRequester(cellRequester) else Modifier)
             .focusableCard(onFocusChanged = { focused = it; if (it) onFocused() }, onClick = onClick),
         contentAlignment = Alignment.CenterStart,
@@ -561,8 +704,8 @@ private fun GuideEmptyCell(
         Text(
             text = "No guide information",
             style = MaterialTheme.typography.bodyMedium,
-            color = OndaOnSurfaceMuted,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            color = textColor,
+            modifier = Modifier.padding(horizontal = 10.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

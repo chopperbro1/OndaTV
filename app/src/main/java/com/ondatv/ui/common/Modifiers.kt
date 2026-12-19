@@ -1,5 +1,7 @@
 package com.ondatv.ui.common
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -7,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -14,14 +17,19 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.ondatv.ui.theme.OndaFocus
+import com.ondatv.ui.theme.OndaFocusRing
+import com.ondatv.ui.theme.OndaHairline
+import com.ondatv.ui.theme.OndaRadius
 
 /**
  * Makes a composable a focusable, clickable card.
@@ -64,7 +72,37 @@ fun Modifier.focusableCard(
  */
 @Composable
 fun Modifier.focusBorder(color: Color, radius: Int = 10): Modifier =
-    border(width = 2.dp, color = color, shape = RoundedCornerShape(radius.dp))
+    border(width = OndaFocus.ringWidth, color = color, shape = RoundedCornerShape(radius.dp))
+
+/** Subtle 1dp hairline border used on resting cards, inputs and grouped panels. */
+fun Modifier.hairlineBorder(
+    color: Color = OndaHairline,
+    shape: Shape = RoundedCornerShape(OndaRadius.lg),
+): Modifier = border(width = OndaFocus.hairlineWidth, color = color, shape = shape)
+
+/**
+ * Animated focus ring over an optional resting hairline border.
+ *
+ * Keeping the hairline at 1dp and cross-fading the 2dp ring on top avoids
+ * any layout or subpixel stroke jump while giving every focusable surface the
+ * same crisp, smooth transition.
+ */
+@Composable
+fun Modifier.focusRing(
+    focused: Boolean,
+    shape: Shape = RoundedCornerShape(OndaRadius.lg),
+    restingColor: Color = OndaHairline,
+    focusedColor: Color = OndaFocusRing,
+): Modifier {
+    val ringColor by animateColorAsState(
+        targetValue = if (focused) focusedColor else Color.Transparent,
+        animationSpec = tween(durationMillis = OndaFocus.durationMillis),
+        label = "focusRing",
+    )
+    return this
+        .then(if (restingColor != Color.Transparent) border(OndaFocus.hairlineWidth, restingColor, shape) else Modifier)
+        .border(OndaFocus.ringWidth, ringColor, shape)
+}
 
 /**
  * Lets the D-pad leave a text field.

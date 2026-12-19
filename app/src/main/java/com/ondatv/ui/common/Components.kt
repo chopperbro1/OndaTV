@@ -1,13 +1,27 @@
 package com.ondatv.ui.common
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -17,72 +31,95 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Border
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.ondatv.ui.theme.OndaAccent
+import com.ondatv.ui.theme.OndaAccentBorder
+import com.ondatv.ui.theme.OndaAccentSoft
+import com.ondatv.ui.theme.OndaBackground
 import com.ondatv.ui.theme.OndaFocus
 import com.ondatv.ui.theme.OndaGlass
+import com.ondatv.ui.theme.OndaHairline
+import com.ondatv.ui.theme.OndaHairlineStrong
 import com.ondatv.ui.theme.OndaInk
 import com.ondatv.ui.theme.OndaLive
+import com.ondatv.ui.theme.OndaLiveSoft
 import com.ondatv.ui.theme.OndaMetrics
 import com.ondatv.ui.theme.OndaOnSurface
 import com.ondatv.ui.theme.OndaOnSurfaceMuted
+import com.ondatv.ui.theme.OndaOnSurfaceSecondary
+import com.ondatv.ui.theme.OndaOnSurfaceSubtle
+import com.ondatv.ui.theme.OndaRadius
+import com.ondatv.ui.theme.OndaScrims
+import com.ondatv.ui.theme.OndaSpacing
 import com.ondatv.ui.theme.OndaSurface
+import com.ondatv.ui.theme.OndaSurfaceElevated
 import com.ondatv.ui.theme.OndaSurfaceVariant
 
 /**
  * The card focus lift.
  *
- * Cards do not take a border or change colour on focus: they scale up
- * and drop a shadow, and that is all. Artwork carries enough colour of its
- * own; a border on top of it competes with the picture.
+ * Cards lift smoothly on focus with a subtle scale, shadow, and crisp
+ * hairline-to-white ring so focus is unmistakable across the room without
+ * bouncing or lagging a held D-pad.
  */
 @Composable
 fun focusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): Float {
     val value by animateFloatAsState(
         targetValue = if (focused) scale else 1f,
-        animationSpec = tween(durationMillis = OndaFocus.durationMillis),
+        animationSpec = tween(durationMillis = OndaFocus.durationMillis, easing = FastOutSlowInEasing),
         label = "focusScale",
     )
     return value
@@ -100,7 +137,7 @@ fun focusScale(focused: Boolean, scale: Float = OndaFocus.cardScale): Float {
 fun Modifier.focusLift(
     focused: Boolean,
     scale: Float = OndaFocus.cardScale,
-    elevation: androidx.compose.ui.unit.Dp = OndaFocus.cardShadow,
+    elevation: Dp = OndaFocus.cardShadow,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(OndaMetrics.cornerRadius),
 ): Modifier = this
     .scale(focusScale(focused, scale))
@@ -123,16 +160,220 @@ fun Modifier.focusLiftScaleOnly(focused: Boolean, scale: Float = OndaFocus.cardS
     this.scale(focusScale(focused, scale))
 
 /** The artwork-only shadow that completes [focusLiftScaleOnly]. */
-
 fun Modifier.artworkShadow(
     focused: Boolean,
-    elevation: androidx.compose.ui.unit.Dp = OndaFocus.cardShadow,
+    elevation: Dp = OndaFocus.cardShadow,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(OndaMetrics.cornerRadius),
 ): Modifier = this.shadow(
     elevation = if (focused) elevation else 0.dp,
     shape = shape,
     clip = false,
 )
+
+/** Visual emphasis for [OndaButton]. */
+enum class OndaButtonVariant {
+    /** Accent-tinted resting fill for primary actions (Play, Watch live, Connect). */
+    Primary,
+    /** Translucent glass fill for secondary actions. */
+    Secondary,
+    /** Distinct selected state for option pills in Settings. */
+    Selected,
+    /** Subtle coral tint for destructive actions (Remove playlist). */
+    Destructive,
+}
+
+/**
+ * Unified TV action button built on `androidx.tv.material3.Button`.
+ *
+ * Keeps TV Material's native focus, click and accessibility semantics while
+ * unifying every button across the app under OndaTV's dark-glass resting
+ * surfaces, hairline borders, and high-contrast solid white focused state.
+ */
+@Composable
+fun OndaButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    variant: OndaButtonVariant = OndaButtonVariant.Secondary,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(OndaRadius.md)
+    val containerColor = when (variant) {
+        OndaButtonVariant.Primary -> OndaAccentSoft
+        OndaButtonVariant.Secondary -> OndaGlass
+        OndaButtonVariant.Selected -> OndaAccentSoft
+        OndaButtonVariant.Destructive -> OndaLiveSoft
+    }
+    val restingBorderColor = when (variant) {
+        OndaButtonVariant.Primary -> OndaAccentBorder
+        OndaButtonVariant.Secondary -> OndaHairlineStrong
+        OndaButtonVariant.Selected -> OndaAccentBorder
+        OndaButtonVariant.Destructive -> OndaLive.copy(alpha = 0.42f)
+    }
+    val contentColor = when (variant) {
+        OndaButtonVariant.Destructive -> OndaLive
+        else -> OndaOnSurface
+    }
+
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = ButtonDefaults.shape(shape = shape),
+        scale = ButtonDefaults.scale(focusedScale = OndaFocus.buttonScale),
+        colors = ButtonDefaults.colors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            focusedContainerColor = Color.White,
+            focusedContentColor = OndaInk,
+            pressedContainerColor = Color.White.copy(alpha = 0.88f),
+            pressedContentColor = OndaInk,
+            disabledContainerColor = OndaGlass.copy(alpha = 0.04f),
+            disabledContentColor = OndaOnSurfaceSubtle,
+        ),
+        border = ButtonDefaults.border(
+            border = Border(
+                border = BorderStroke(OndaFocus.hairlineWidth, restingBorderColor),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(OndaFocus.ringWidth, Color.White),
+                shape = shape,
+            ),
+            pressedBorder = Border(
+                border = BorderStroke(OndaFocus.ringWidth, Color.White),
+                shape = shape,
+            ),
+            disabledBorder = Border(
+                border = BorderStroke(OndaFocus.hairlineWidth, OndaHairline.copy(alpha = 0.05f)),
+                shape = shape,
+            ),
+        ),
+        contentPadding = contentPadding,
+        content = content,
+    )
+}
+
+/**
+ * Subtle geometric wave mark for OndaTV.
+ *
+ * Purely visual (no text, no semantics) so it can anchor headers without
+ * altering visible labels or accessibility trees.
+ */
+@Composable
+fun OndaMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 30.dp,
+) {
+    val shape = RoundedCornerShape(size * 0.28f)
+    Box(
+        modifier
+            .size(size)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(OndaAccent.copy(alpha = 0.22f), OndaSurfaceElevated),
+                )
+            )
+            .hairlineBorder(OndaAccentBorder, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize().padding(size * 0.2f)) {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = Stroke(width = (size.toPx() * 0.09f).coerceAtLeast(1.8f), cap = StrokeCap.Round)
+
+            val upper = Path().apply {
+                moveTo(0f, h * 0.42f)
+                cubicTo(w * 0.30f, h * 0.06f, w * 0.70f, h * 0.78f, w, h * 0.42f)
+            }
+            val lower = Path().apply {
+                moveTo(w * 0.08f, h * 0.74f)
+                cubicTo(w * 0.36f, h * 0.42f, w * 0.68f, h * 1.02f, w * 0.92f, h * 0.72f)
+            }
+            drawPath(path = upper, color = OndaAccent, style = stroke)
+            drawPath(path = lower, color = Color.White.copy(alpha = 0.85f), style = stroke)
+        }
+    }
+}
+
+/**
+ * An indeterminate spinner shared between loading states and player buffering.
+ *
+ * Hand-drawn because `tv-material` ships no progress indicator and pulling in
+ * all of `compose-material3` for one arc is not worth the method count.
+ */
+@Composable
+fun OndaSpinner(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    strokeWidth: Dp = 2.5.dp,
+    color: Color = OndaAccent,
+) {
+    val transition = rememberInfiniteTransition(label = "spinner")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "angle",
+    )
+    Canvas(modifier.size(size)) {
+        val stroke = strokeWidth.toPx()
+        val inset = stroke / 2f
+        val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
+        drawArc(
+            color = color.copy(alpha = 0.20f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = arcSize,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = arcSize,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+    }
+}
+
+/** A grouped dark-glass container card for Settings and Onboarding sections. */
+@Composable
+fun OndaSurfaceCard(
+    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(OndaRadius.lg)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(OndaSurface.copy(alpha = 0.84f))
+            .hairlineBorder(OndaHairline, shape)
+            .padding(padding),
+        content = content,
+    )
+}
+
+/** A subtle 1dp hairline divider between rows inside a surface card. */
+@Composable
+fun OndaDivider(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(OndaHairline)
+    )
+}
 
 /**
  * A glass button.
@@ -159,7 +400,7 @@ fun GlassButton(
         label = "glassFill",
     )
     val foreground by animateColorAsState(
-        targetValue = if (focused) Color.Black else OndaOnSurface,
+        targetValue = if (focused) OndaInk else OndaOnSurface,
         animationSpec = tween(OndaFocus.durationMillis),
         label = "glassText",
     )
@@ -171,6 +412,7 @@ fun GlassButton(
             .let { if (fillWidth) it.fillMaxWidth() else it.defaultMinSize(minWidth = 96.dp) }
             .clip(shape)
             .background(background)
+            .focusRing(focused = focused, shape = shape, restingColor = OndaHairlineStrong)
             .focusableCard(
                 onFocusChanged = { focused = it },
                 enabled = enabled,
@@ -201,6 +443,11 @@ fun PosterCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(OndaMetrics.cornerRadius)
+    val titleColor by animateColorAsState(
+        targetValue = if (focused) OndaOnSurface else OndaOnSurfaceSecondary,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "posterTitle",
+    )
 
     Column(
         modifier = modifier
@@ -224,6 +471,8 @@ fun PosterCard(
                 contentDescription = title,
                 modifier = Modifier.fillMaxSize(),
             )
+            // Subtle edge sheen keeps dark posters distinct from the backdrop.
+            Box(Modifier.fillMaxSize().background(OndaScrims.cardSheen))
             // The rating sits on the artwork rather than in the caption so the
             // row can be scanned by eye without reading any of it.
             if (rating != null && rating > 0.0) {
@@ -231,28 +480,42 @@ fun PosterCard(
                     rating = rating,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp),
+                        .padding(6.dp),
                 )
             }
             if (progress != null && progress > 0f) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(OndaScrims.artworkBottom)
+                )
                 ProgressStripe(
                     progress = progress,
+                    color = OndaAccent,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+            // Drawn last so the focus ring sits cleanly over artwork and overlays.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRing(focused = focused, shape = shape, restingColor = OndaHairline)
+            )
         }
         // Enough air that the label's ascenders clear the focus scale of the
         // artwork above it, without detaching the label from its card.
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = OndaOnSurface,
+            color = titleColor,
         )
         if (subtitle != null) {
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
@@ -273,18 +536,20 @@ fun PosterCard(
  */
 @Composable
 fun RatingPill(rating: Double, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(OndaRadius.xs)
     Row(
         modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color.Black.copy(alpha = 0.66f))
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.72f))
+            .hairlineBorder(Color.White.copy(alpha = 0.14f), shape)
+            .padding(horizontal = 6.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Star,
             contentDescription = null,
             tint = OndaAccent,
-            modifier = Modifier.size(9.dp),
+            modifier = Modifier.size(10.dp),
         )
         Spacer(Modifier.width(3.dp))
         Text(
@@ -314,11 +579,16 @@ fun ChannelCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(OndaMetrics.cornerRadius)
+    val titleColor by animateColorAsState(
+        targetValue = if (focused) OndaOnSurface else OndaOnSurfaceSecondary,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "channelTitle",
+    )
 
     Column(
         modifier = modifier
             .width(OndaMetrics.episodeWidth)
-            // 1.06 rather than 1.08: the larger cards use the gentler lift.
+            // Gentler lift for wider 16:9 tiles so neighbours are never crowded.
             .focusLiftScaleOnly(focused, OndaFocus.largeCardScale)
             .focusableCard(
                 onFocusChanged = { focused = it },
@@ -328,10 +598,12 @@ fun ChannelCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(OndaMetrics.episodeStillHeight)
+                .aspectRatio(16f / 9f)
                 .artworkShadow(focused, OndaFocus.cardShadow, shape)
                 .clip(shape)
-                .background(OndaSurface)
+                .background(
+                    Brush.verticalGradient(listOf(OndaSurfaceElevated, OndaSurface))
+                )
         ) {
             // A channel logo is usually a transparent PNG with its own padding,
             // so it is fitted rather than cropped — cropping decapitates them.
@@ -341,7 +613,7 @@ fun ChannelCard(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .padding(14.dp),
                 fallback = {
                     Text(
                         text = name.take(2).uppercase(),
@@ -351,13 +623,18 @@ fun ChannelCard(
                 },
             )
             if (channelNumber != null) {
+                val badgeShape = RoundedCornerShape(OndaRadius.xs)
                 Text(
                     text = channelNumber.toString(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = OndaOnSurfaceMuted,
+                    color = OndaOnSurfaceSecondary,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp),
+                        .padding(7.dp)
+                        .clip(badgeShape)
+                        .background(OndaBackground.copy(alpha = 0.65f))
+                        .hairlineBorder(OndaHairline, badgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
             if (nowProgress != null) {
@@ -367,6 +644,11 @@ fun ChannelCard(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRing(focused = focused, shape = shape, restingColor = OndaHairline)
+            )
         }
         Spacer(Modifier.height(7.dp))
         Text(
@@ -374,18 +656,29 @@ fun ChannelCard(
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = OndaOnSurface,
+            color = titleColor,
         )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            // An em dash rather than an empty string keeps the row heights
-            // equal, so focus moving along a row does not make it jitter.
-            text = nowTitle ?: "—",
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = OndaOnSurfaceMuted,
-        )
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (nowProgress != null) {
+                Box(
+                    Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(OndaLive)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                // An em dash rather than an empty string keeps the row heights
+                // equal, so focus moving along a row does not make it jitter.
+                text = nowTitle ?: "—",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = OndaOnSurfaceMuted,
+            )
+        }
     }
 }
 
@@ -395,17 +688,18 @@ fun ProgressStripe(
     progress: Float,
     modifier: Modifier = Modifier,
     color: Color = Color.White,
+    height: Dp = 3.dp,
 ) {
     Box(
         modifier
             .fillMaxWidth()
-            .height(3.dp)
-            .background(Color.Black.copy(alpha = 0.55f))
+            .height(height)
+            .background(Color.White.copy(alpha = 0.20f))
     ) {
         Box(
             Modifier
                 .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .height(3.dp)
+                .height(height)
                 .background(color)
         )
     }
@@ -430,19 +724,31 @@ fun ArtworkImage(
 
     if (url.isNullOrBlank() || failed) {
         Box(
-            // `Color.white.opacity(0.08)` is the empty well cards use.
-            modifier.background(Color.White.copy(alpha = 0.08f)),
+            modifier.background(
+                Brush.linearGradient(
+                    listOf(OndaSurfaceVariant, OndaSurface),
+                )
+            ),
             contentAlignment = Alignment.Center,
         ) {
             if (fallback != null) {
                 fallback()
             } else {
-                Text(
-                    text = contentDescription?.take(1)?.uppercase().orEmpty(),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = OndaOnSurfaceMuted,
-                    textAlign = TextAlign.Center,
-                )
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(OndaGlass)
+                        .hairlineBorder(OndaHairline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = contentDescription?.take(1)?.uppercase().orEmpty(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = OndaOnSurfaceMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
         return
@@ -458,82 +764,156 @@ fun ArtworkImage(
 }
 
 /**
- * Section heading above a rail.
+ * Section heading above a rail or settings block.
  *
- * Section labels are small, uppercase and semibold with a wide tracking,
- * so they read as signposts rather than competing with card titles.
+ * Small, uppercase and semibold with wide tracking, anchored by a slender
+ * teal bar so sections read as crisp signposts without competing with titles.
  */
 @Composable
 fun SectionHeader(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        color = OndaOnSurfaceMuted,
-        letterSpacing = androidx.compose.ui.unit.TextUnit(
-            1.2f,
-            androidx.compose.ui.unit.TextUnitType.Sp,
-        ),
+    Row(
         modifier = modifier.padding(bottom = 10.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(12.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(OndaAccent)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text.uppercase(),
+            style = MaterialTheme.typography.labelMedium,
+            color = OndaOnSurfaceMuted,
+            letterSpacing = androidx.compose.ui.unit.TextUnit(
+                1.3f,
+                androidx.compose.ui.unit.TextUnitType.Sp,
+            ),
+        )
+    }
 }
 
-/** A centred message for an empty or failed state. */
+/** A centred message for an empty, loading, or failed state. */
 @Composable
 fun StatusMessage(
     text: String,
     modifier: Modifier = Modifier,
     detail: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = OndaAccent,
     action: (@Composable () -> Unit)? = null,
 ) {
+    val isLoadingState = text == "Loading…" || text == "Searching…"
+    val isSplash = text == "OndaTV"
+
     Column(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = OndaSpacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.headlineSmall,
-            color = OndaOnSurface,
-            textAlign = TextAlign.Center,
-        )
+        when {
+            isSplash -> {
+                OndaMark(size = 52.dp)
+                Spacer(Modifier.height(16.dp))
+            }
+            isLoadingState -> {
+                Box(
+                    Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(OndaSurfaceElevated)
+                        .hairlineBorder(OndaHairline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OndaSpinner(size = 28.dp)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            icon != null -> {
+                Box(
+                    Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(OndaSurfaceElevated)
+                        .hairlineBorder(OndaHairline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+        if (text.isNotEmpty()) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.headlineSmall,
+                color = OndaOnSurface,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (detail != null) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = detail,
                 style = MaterialTheme.typography.bodyLarge,
                 color = OndaOnSurfaceMuted,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(OndaMetrics.contentMaxWidth),
+                modifier = Modifier.widthIn(max = OndaMetrics.contentMaxWidth),
             )
         }
         if (action != null) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(22.dp))
             action()
         }
     }
 }
 
-/** A small "LIVE" badge. */
+/** A small "LIVE" badge with a calm pulsing indicator dot. */
 @Composable
 fun LiveBadge(modifier: Modifier = Modifier) {
+    val pulse = rememberInfiniteTransition(label = "livePulse")
+    val dotAlpha by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "liveDotAlpha",
+    )
+    val shape = RoundedCornerShape(OndaRadius.xs)
     Row(
         modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(shape)
             .background(OndaLive)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .border(0.5.dp, Color.White.copy(alpha = 0.25f), shape)
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .size(5.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = dotAlpha))
         )
         Spacer(Modifier.width(5.dp))
         Text(
             text = "LIVE",
             style = MaterialTheme.typography.labelMedium,
             color = Color.White,
+            letterSpacing = androidx.compose.ui.unit.TextUnit(
+                0.8f,
+                androidx.compose.ui.unit.TextUnitType.Sp,
+            ),
         )
     }
 }
@@ -612,19 +992,40 @@ fun TvTextField(
         }
     }
 
+    val shape = RoundedCornerShape(OndaRadius.md)
+    val fill by animateColorAsState(
+        targetValue = if (focused || editing) OndaSurfaceElevated else OndaSurface,
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "fieldFill",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = when {
+            editing -> OndaAccent
+            focused -> OndaOnSurface
+            else -> OndaOnSurfaceMuted
+        },
+        animationSpec = tween(OndaFocus.durationMillis),
+        label = "fieldLabel",
+    )
+
     Column(modifier) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = OndaOnSurfaceMuted,
+            color = labelColor,
         )
         Spacer(Modifier.height(6.dp))
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(OndaSurface)
-                .focusBorder(if (focused) Color.White else Color.Transparent)
+                .clip(shape)
+                .background(fill)
+                .focusRing(
+                    focused = focused || editing,
+                    shape = shape,
+                    restingColor = OndaHairlineStrong,
+                    focusedColor = if (editing) OndaAccent else Color.White,
+                )
                 .focusRequester(frameRequester)
                 .onFocusChanged { focused = it.hasFocus }
                 .onPreviewKeyEvent { event ->
@@ -637,14 +1038,14 @@ fun TvTextField(
                 }
                 .clickable(enabled = enabled) { editing = true }
                 .focusable(enabled = enabled)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (value.isEmpty() && placeholder.isNotEmpty()) {
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = OndaOnSurfaceMuted.copy(alpha = 0.6f),
+                    color = OndaOnSurfaceSubtle,
                 )
             }
             BasicTextField(
@@ -656,7 +1057,7 @@ fun TvTextField(
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = MaterialTheme.typography.bodyMedium.fontSize,
                 ),
-                cursorBrush = SolidColor(Color.White),
+                cursorBrush = SolidColor(OndaAccent),
                 visualTransformation = if (isPassword) {
                     PasswordVisualTransformation()
                 } else {

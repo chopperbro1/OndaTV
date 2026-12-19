@@ -1,5 +1,13 @@
 package com.ondatv.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -8,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
@@ -30,6 +39,7 @@ import com.ondatv.data.repo.PlaybackKeys
 import com.ondatv.data.remote.xtream.XtreamUrls
 import com.ondatv.data.settings.resolveActivePlaylist
 import com.ondatv.ui.common.StatusMessage
+import com.ondatv.ui.common.ambientBackground
 import com.ondatv.ui.detail.DetailScreen
 import com.ondatv.ui.detail.DetailTarget
 import com.ondatv.ui.detail.DetailViewModel
@@ -119,10 +129,35 @@ fun OndaNavHost(container: AppContainer) {
         }
     }
 
-    NavHost(navController = navController, startDestination = Routes.LOADING) {
+    NavHost(
+        navController = navController,
+        startDestination = Routes.LOADING,
+        enterTransition = {
+            fadeIn(tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                    initialScale = 0.985f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                )
+        },
+        exitTransition = {
+            fadeOut(tween(durationMillis = 140, easing = FastOutSlowInEasing))
+        },
+        popEnterTransition = {
+            fadeIn(tween(durationMillis = 160, easing = FastOutSlowInEasing))
+        },
+        popExitTransition = {
+            fadeOut(tween(durationMillis = 150, easing = FastOutSlowInEasing)) +
+                scaleOut(
+                    targetScale = 0.985f,
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                )
+        },
+    ) {
 
         composable(Routes.LOADING) {
-            StatusMessage(text = if (startResolved) "" else "OndaTV")
+            Box(Modifier.fillMaxSize().ambientBackground()) {
+                StatusMessage(text = if (startResolved) "" else "OndaTV")
+            }
         }
 
         composable(Routes.ONBOARDING) {
@@ -282,7 +317,13 @@ fun OndaNavHost(container: AppContainer) {
             )
         }
 
-        composable(Routes.PLAYER) {
+        composable(
+            Routes.PLAYER,
+            enterTransition = { fadeIn(tween(durationMillis = 140, easing = FastOutSlowInEasing)) },
+            exitTransition = { fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) },
+            popEnterTransition = { fadeIn(tween(durationMillis = 140, easing = FastOutSlowInEasing)) },
+            popExitTransition = { fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) },
+        ) {
             // Peeked rather than taken: a recomposition of this route must not
             // find the request already consumed and show an error instead of
             // the video. After process death, handoff is empty — pop back
